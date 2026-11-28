@@ -37,7 +37,8 @@ Requisitos: **Windows 10 ou 11 (64 bits)** e conexão com a internet.
 
 ### Com o instalador (recomendado)
 
-1. Baixe `prompt3d-<versão>-setup.exe` na página de [Releases](../../releases) do repositório, ou [gere o instalador](#gerar-o-instalador-do-windows) você mesmo.
+1. Abra a página de [Releases](https://github.com/rodginez/3-DI/releases), entre na versão mais recente e, em **Assets**, baixe `prompt3d-<versão>-setup.exe`. O instalador não fica na lista de arquivos do código, só em Releases. Se preferir, [gere o instalador](#gerar-o-instalador-do-windows) você mesmo.
+   - Opcional: confira se o download chegou inteiro. No PowerShell, rode `Get-FileHash .\prompt3d-<versão>-setup.exe` e compare o resultado com o `SHA256SUMS.txt` da mesma release.
 2. Execute o instalador. Ele **não pede permissão de administrador**: instala só para o seu usuário, em `%LOCALAPPDATA%\Programs\prompt3d`.
 3. Se o Windows mostrar **"O Windows protegeu o computador"** (SmartScreen), clique em **Mais informações → Executar assim mesmo**. O aviso aparece porque o instalador ainda não tem assinatura digital.
 4. Escolha se quer um atalho na Área de Trabalho e conclua. O atalho também fica no **Menu Iniciar → prompt3d**.
@@ -57,7 +58,7 @@ Requisitos: **Windows 10 ou 11 (64 bits)** e conexão com a internet.
 
 ### Versão portátil (sem instalar)
 
-Baixe `prompt3d-<versão>-windows-x64.zip`, extraia em qualquer pasta e abra `prompt3d.exe`.
+Baixe `prompt3d-<versão>-windows-x64.zip` em **Assets**, na mesma página de [Releases](https://github.com/rodginez/3-DI/releases), extraia em qualquer pasta e abra `prompt3d.exe`.
 
 ---
 
@@ -277,6 +278,22 @@ O script compila o `prompt3d.exe` de forma cruzada (Rust + MinGW-w64) dentro de 
 - `dist/prompt3d-<versão>-windows-x64.zip`: versão portátil
 
 A versão vem do campo `version` do `Cargo.toml`. A primeira execução baixa a imagem do Rust (~1,5 GB); as seguintes levam cerca de 1 minuto.
+
+O instalador é feito com o [NSIS](https://nsis.sourceforge.io) (Nullsoft Scriptable Install System), e não com o Windows Installer da Microsoft (`.msi`). O arquivo `packaging/windows/installer.nsi` é o script-fonte do instalador; o usuário final recebe só o `setup.exe` compilado.
+
+### Publicar uma versão
+
+A pasta `dist/` não é versionada (está no `.gitignore`); os arquivos de distribuição vão para o GitHub como **Release**. Depois de gerar o build e enviar o commit da versão:
+
+```bash
+V=0.3.0   # mesma versão do Cargo.toml
+cd dist
+shasum -a 256 prompt3d-$V-setup.exe prompt3d-$V-windows-x64.zip > SHA256SUMS.txt
+gh release create v$V --title "prompt3d $V" --notes "..." \
+  prompt3d-$V-setup.exe prompt3d-$V-windows-x64.zip SHA256SUMS.txt
+```
+
+Use `--prerelease` enquanto a versão não tiver sido testada no Windows.
 
 ---
 
