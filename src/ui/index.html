@@ -161,6 +161,11 @@
   aside.dragging { outline: 2px dashed var(--accent); outline-offset: -6px; }
   .refs { display: flex; gap: 6px; margin-top: 6px; align-items: center; font-size: 12px; color: var(--muted); }
   .refs img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); }
+  .tabs.tabs3 { grid-template-columns: repeat(3, 1fr); margin: 4px 0 0; }
+  .tabs.tabs3 button { font-size: 13px; padding: 6px 4px; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); margin-top: 10px; }
+  .check input { width: auto; }
+  .imode-box { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px 12px; }
   [hidden] { display: none !important; }
   @media (max-width: 860px) {
     body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; overflow-y: auto; height: auto; }
@@ -203,6 +208,41 @@
         <div class="thumbs" id="thumbs"></div>
         <label class="btn" for="imageInput" id="attachBtn" title="Foto, esboço ou desenho técnico (até 4)">Anexar imagem</label>
         <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+      </div>
+      <div class="imode-box" id="imageModeBox" hidden>
+        <label>Como usar a imagem</label>
+        <div class="tabs tabs3" role="tablist" aria-label="Como usar a imagem">
+          <button type="button" role="tab" data-imode="ai" aria-selected="true">IA interpreta</button>
+          <button type="button" role="tab" data-imode="silhouette" aria-selected="false">Silhueta</button>
+          <button type="button" role="tab" data-imode="relief" aria-selected="false">Relevo / litofania</button>
+        </div>
+        <p class="hint" id="imodeHint"></p>
+        <div id="silhouetteOpts" hidden>
+          <div class="row">
+            <div><label for="silSize">Maior lado (mm)</label><input id="silSize" type="number" min="1" step="1" value="60"></div>
+            <div><label for="silThick">Espessura (mm)</label><input id="silThick" type="number" min="0.2" step="0.2" value="4"></div>
+          </div>
+          <div class="row">
+            <div><label for="silThreshold">Limiar (0–255)</label><input id="silThreshold" type="number" min="0" max="255" placeholder="automático"></div>
+            <div><label class="check"><input type="checkbox" id="silInvert"> Inverter cheio/vazio</label></div>
+          </div>
+        </div>
+        <div id="reliefOpts" hidden>
+          <label for="relKind">Tipo</label>
+          <select id="relKind">
+            <option value="lithophane">Litofania: escuro = mais grosso (ver contra a luz)</option>
+            <option value="relief">Relevo: claro = mais alto</option>
+          </select>
+          <div class="row">
+            <div><label for="relSize">Maior lado (mm)</label><input id="relSize" type="number" min="10" step="5" value="100"></div>
+            <div><label for="relBorder">Moldura (mm)</label><input id="relBorder" type="number" min="0" step="0.5" value="3"></div>
+          </div>
+          <div class="row">
+            <div><label for="relMin">Esp. mínima (mm)</label><input id="relMin" type="number" min="0.2" step="0.1" value="0.8"></div>
+            <div><label for="relMax">Esp. máxima (mm)</label><input id="relMax" type="number" min="0.4" step="0.1" value="3"></div>
+          </div>
+          <label class="check"><input type="checkbox" id="relInvert"> Inverter claro/escuro</label>
+        </div>
       </div>
       <p class="hint" id="promptHint">Descreva o objeto, com medidas se tiver. Ctrl/⌘ + Enter para enviar.</p>
       <p class="hint">Imagens: anexe, arraste para cá ou cole (Ctrl/⌘ + V). O modelo é feito a partir delas; o texto complementa (medidas, ajustes).</p>
@@ -514,6 +554,7 @@ function setMode(m) {
     : 'Descreva o objeto, com medidas se tiver. Ctrl/⌘ + Enter para enviar.';
   $('prompt').value = '';
   $('prompt').focus();
+  updateImageMode();
 }
 $('tabGenerate').addEventListener('click', () => setMode('generate'));
 $('tabEdit').addEventListener('click', () => { if (current) setMode('edit'); });
@@ -629,7 +670,8 @@ async function runJob(payload, label) {
       if (job.progress) $('busyText').textContent = `${label} ${job.progress.chars} caracteres · ${Math.round(job.progress.secs)}s`;
       if (job.status === 'done') {
         job.result.refImages = pendingRefs;
-        if (payload.mode !== 'render') { attachments = []; renderThumbs(); $('prompt').value = ''; }
+        // Nos modos sem IA a imagem fica anexada, para ajustar parâmetros e gerar de novo.
+        if (payload.mode === 'generate' || payload.mode === 'edit') { attachments = []; renderThumbs(); $('prompt').value = ''; }
         addResult(job.result);
         break;
       }
@@ -665,7 +707,7 @@ async function addImages(files) {
     if (!f.type.startsWith('image/')) { log(`Ignorado: ${f.name} não é uma imagem`, 'err'); continue; }
     if (attachments.length >= MAX_IMAGES) { log(`Máximo de ${MAX_IMAGES} imagens por pedido`, 'err'); break; }
     try {
-      attachments.push({ name: f.name || 'imagem colada', dataUrl: await downscale(f) });
+      attachments.push({ name: f.name || 'imagem colada', dataUrl: await downscale(f), file: f });
     } catch (e) {
       log(`Não foi possível ler ${f.name}: ${e.message}`, 'err');
     }
@@ -692,7 +734,44 @@ function renderThumbs() {
     box.appendChild(d);
   });
   $('attachBtn').hidden = attachments.length >= MAX_IMAGES;
+  updateImageMode();
 }
+
+// ---------- Modo de uso da imagem: IA, silhueta ou relevo ----------
+let imageMode = 'ai';
+const IMODE_HINTS = {
+  ai: 'A IA analisa a imagem (foto, esboço ou desenho com cotas) e modela a peça. O texto complementa.',
+  silhouette: 'O contorno da imagem vira uma peça extrudada (logo, desenho, recorte, chaveiro). Use desenho escuro em fundo claro ou PNG com fundo transparente. Não usa IA. Depois dá para ajustar pela aba Editar.',
+  relief: 'Os tons de cinza viram espessura: ideal para litofanias e placas com relevo de fotos. Não usa IA.',
+};
+function updateImageMode() {
+  const show = mode === 'generate' && attachments.length > 0;
+  $('imageModeBox').hidden = !show;
+  const m = show ? imageMode : 'ai';
+  document.querySelectorAll('[data-imode]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.imode === imageMode)));
+  $('imodeHint').textContent = IMODE_HINTS[imageMode];
+  $('silhouetteOpts').hidden = m !== 'silhouette';
+  $('reliefOpts').hidden = m !== 'relief';
+  $('submit').textContent = mode === 'edit' ? 'Aplicar alteração'
+    : m === 'silhouette' ? 'Gerar silhueta'
+    : m === 'relief' ? ($('relKind').value === 'lithophane' ? 'Gerar litofania' : 'Gerar relevo')
+    : 'Gerar modelo';
+}
+document.querySelectorAll('[data-imode]').forEach((b) => b.addEventListener('click', () => { imageMode = b.dataset.imode; updateImageMode(); }));
+$('relKind').addEventListener('change', updateImageMode);
+
+/** PNG reduzido preservando a transparência (para os modos sem IA). */
+async function toPng(file, maxSide = 1024) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * scale));
+  c.height = Math.max(1, Math.round(bmp.height * scale));
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return c.toDataURL('image/png');
+}
+const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : undefined; };
 
 $('imageInput').addEventListener('change', async () => {
   await addImages([...$('imageInput').files]);
@@ -713,9 +792,27 @@ document.addEventListener('paste', (ev) => {
   if (files.length) { ev.preventDefault(); addImages(files); }
 });
 
-$('form').addEventListener('submit', (ev) => {
+$('form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const text = $('prompt').value.trim();
+  if (mode === 'generate' && attachments.length > 0 && imageMode !== 'ai') {
+    if (attachments.length > 1) { log('Silhueta e relevo usam uma imagem só: remova as outras.', 'err'); return; }
+    const a = attachments[0];
+    let data;
+    try { data = await toPng(a.file); } catch (e) { log('Não foi possível ler a imagem: ' + e.message, 'err'); return; }
+    pendingRefs = [a.dataUrl];
+    runJob({
+      mode: 'image',
+      image_mode: imageMode,
+      image_name: a.name,
+      images: [{ data }],
+      printer: $('printer').value,
+      segments: Number($('segments').value) || undefined,
+      silhouette: { size: num('silSize'), thickness: num('silThick'), threshold: num('silThreshold') ?? null, invert: $('silInvert').checked },
+      relief: { kind: $('relKind').value, size: num('relSize'), min: num('relMin'), max: num('relMax'), border: num('relBorder'), invert: $('relInvert').checked },
+    }, imageMode === 'silhouette' ? 'Gerando silhueta…' : 'Gerando relevo…');
+    return;
+  }
   if (!text && (mode === 'edit' || attachments.length === 0)) { $('prompt').focus(); log(mode === 'edit' ? 'Descreva a alteração.' : 'Descreva o objeto ou anexe uma imagem.', 'err'); return; }
   const payload = {
     mode,
@@ -788,11 +885,13 @@ function show(result) {
   }
   $('dl3mf').href = result.files['3mf'];
   $('dlStl').href = result.files.stl;
-  $('dlScene').href = result.files.scene;
+  $('dlScene').hidden = !result.files.scene;
+  if (result.files.scene) $('dlScene').href = result.files.scene;
   $('infoPath').textContent = 'Salvo em ' + result.path;
-  $('tabEdit').disabled = false;
-  $('tabEdit').title = '';
-  if (mode === 'edit') setMode('edit');
+  // Relevos/litofanias não têm cena: não dá para editar com a IA.
+  $('tabEdit').disabled = !result.scene;
+  $('tabEdit').title = result.scene ? '' : 'Relevos e litofanias não podem ser editados pela IA';
+  if (mode === 'edit') setMode(result.scene ? 'edit' : 'generate');
   renderHistory();
   frame('iso');
 }

@@ -15,6 +15,7 @@ pronto para impressão, num arquivo que o **Bambu Studio** (Bambu Lab) abre dire
 | O5 | Validar o resultado (geometria e volume de impressão) e, em caso de erro, devolver o erro à IA para que ela corrija, automaticamente. |
 | O6 | Oferecer uma interface gráfica com **preview 3D interativo** (girar, aproximar, mover) do objeto gerado. |
 | O7 | Aceitar **imagens de referência** (foto, esboço, desenho técnico) como entrada, com ou sem texto. |
+| O9 | Derivar modelos **diretamente dos pixels** de uma imagem, sem IA: silhueta extrudada e relevo/litofania. |
 | O8 | Distribuir como **aplicativo instalável no Windows** (instalador `.exe`), além de macOS/Linux via linha de comando. |
 
 ### Fora de escopo (v1)
@@ -54,6 +55,8 @@ prompt3d                                   # sem argumentos: abre a interface gr
 prompt3d generate ["<prompt>"] [--image <arquivo>]... [opções]   # gera a partir de texto e/ou imagens
 prompt3d edit <cena.json> "<instrução>" [--image <arquivo>]...  # altera uma cena existente via IA
 prompt3d render <cena.json> [opções]       # converte uma cena em 3MF/STL, sem IA
+prompt3d from-image <imagem> [-m silhueta|litofania|relevo] [--size mm] [--thickness mm] [--threshold 0-255]
+                    [--invert] [--min mm] [--max mm] [--border mm] [--resolution mm]   # modelo direto da imagem, sem IA
 prompt3d ui [--port 7878] [--out-dir <dir>] [--no-open]   # interface gráfica com preview 3D (padrão: Documentos/prompt3d)
 prompt3d config init                        # cria o arquivo de configuração padrão
 prompt3d config show                        # mostra a configuração efetiva (chave mascarada)
@@ -197,6 +200,31 @@ Para usar outros modelos (OpenAI, OpenRouter, Ollama, LM Studio, vLLM…).
   e elementos funcionais; usar cotas escritas na imagem ou no texto (o texto prevalece); sem escala, estimar
   um tamanho realista e declarar as medidas assumidas na descrição; várias imagens = vistas do mesmo objeto.
 
+### 5.4 Modelos derivados da imagem (sem IA) — `src/imaging.rs`
+
+Decodificação com a crate `image` (PNG, JPEG, GIF, WEBP). Na interface, a imagem é enviada como PNG de até 1024 px,
+preservando a transparência. Exige exatamente uma imagem.
+
+**Silhueta** → gera uma **cena** (portanto renderizável, salva e editável pela IA):
+1. Redimensiona para 512 px no maior lado; luminância composta sobre branco.
+2. Máscara: se ≥ 1% da imagem for transparente, usa o canal alfa; senão, limiar de luminância (Otsu automático
+   ou informado), com o escuro como cheio. `invert` troca cheio e vazio.
+3. *Marching squares* com interpolação subpixel e borda vazia (todos os contornos fecham); ambiguidades resolvidas pela média do centro.
+4. Descarta laços com menos de 6 px² e mantém no máximo os 400 maiores.
+5. Profundidade de aninhamento por ponto-em-polígono: par = contorno externo, ímpar = furo; cada furo pertence ao contorno imediatamente externo.
+6. Douglas–Peucker (tolerância 0,35 px, aumentada até ≤ 400 pontos por laço e reduzida se surgir auto-interseção).
+7. Escala para que o maior lado meça `size` mm. Cada contorno externo vira `extrude` (altura = `thickness`), e seus furos
+   viram `extrude` mais altos (−1 a `thickness`+1) subtraídos via `difference`; várias partes vão para uma `union`.
+- Padrões: `size` 60 mm, `thickness` 4 mm.
+
+**Relevo / litofania** → gera **malha** diretamente (sem cena; não editável pela IA):
+1. Grade com `size / resolution` pontos no maior lado (máx. 700); `resolution` padrão 0,3 mm.
+2. Espessura por ponto: `min + (max − min) · f`, com `f = 1 − luminância` (litofania) ou `f = luminância` (relevo); `invert` troca.
+   Moldura de `border` mm com espessura máxima.
+3. Topo: 2 triângulos por célula. Laterais: um quadrilátero por segmento do contorno. Fundo: leque a partir do centro.
+   A malha é fechada por construção.
+- Padrões: `size` 100 mm, `min` 0,8 mm, `max` 3 mm, `border` 3 mm.
+
 ## 6. Linguagem da cena (contrato IA ↔ programa)
 
 JSON **plano** (sem recursão — exigência da saída estruturada): uma lista de nós referenciados por `id`.
@@ -337,6 +365,7 @@ packaging/windows/   Dockerfile, build.sh, installer.nsi, ícone (make_icon.py),
   pipeline.rs        laço de geração/autocorreção
   prompt.rs          prompt de sistema
   scene.rs           tipos da cena, JSON Schema, validação, avaliação → malha
+  imaging.rs         silhueta (marching squares) e relevo/litofania a partir de imagens
   llm/
     mod.rs           trait ModelProvider, tipos comuns, extração de JSON
     anthropic.rs     cliente Messages API (SSE)
@@ -353,7 +382,7 @@ packaging/windows/   Dockerfile, build.sh, installer.nsi, ícone (make_icon.py),
     stl.rs
 ```
 
-Dependências: `clap`, `serde`, `serde_json`, `toml`, `reqwest` (blocking, rustls), `zip`, `anyhow`, `dirs`, `tiny_http`, `base64`; build: `embed-resource`.
+Dependências: `clap`, `serde`, `serde_json`, `toml`, `reqwest` (blocking, rustls), `zip`, `anyhow`, `dirs`, `tiny_http`, `base64`, `image`; build: `embed-resource`.
 
 ## 12. Interface gráfica (`prompt3d ui`)
 
@@ -365,6 +394,7 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
 
 - **Painel lateral**: abas *Gerar* / *Editar modelo*; campo de descrição (Ctrl/⌘+Enter envia);
   anexar imagens (botão, arrastar e soltar ou colar com Ctrl/⌘+V; miniaturas com remoção);
+  com imagem anexada, escolha de **como usar a imagem** (IA interpreta / Silhueta / Relevo-litofania) e seus parâmetros;
   formulário da chave da API quando não há chave configurada;
   configurações recolhíveis (provedor, modelo, endpoint, esforço, tentativas, impressora, resolução —
   lembradas no navegador); abrir cena `.scene.json` existente; log de atividade em tempo real
@@ -383,7 +413,7 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
 |--------|------|--------|
 | GET | `/` | Página da interface. |
 | GET | `/api/config` | Padrões efetivos, impressoras disponíveis, se há chave (nunca a chave). |
-| POST | `/api/jobs` | Inicia um job `generate` / `edit` / `render` (com `images: [{data}]` opcional); retorna `{id}`. |
+| POST | `/api/jobs` | Inicia um job `generate` / `edit` / `render` / `image` (com `images: [{data}]`; em `image`: `image_mode` = `silhouette`\|`relief` e os parâmetros em `silhouette` / `relief`); retorna `{id}`. |
 | POST | `/api/key` | Salva (ou remove, se vazia) a chave da API do provedor; retorna o estado mascarado. |
 | GET | `/api/jobs/{id}` | Status, log, progresso do streaming e resultado (malha indexada, relatório, URLs dos arquivos). |
 | GET | `/files/{nome}` | Download de arquivos do diretório de saída. |
@@ -432,4 +462,5 @@ Se a porta já estiver em uso por outra instância do prompt3d, o app apenas abr
 5. A chave de API nunca aparece em arquivos ou logs.
 6. `prompt3d ui` abre o navegador; gerar um modelo mostra o preview 3D, que pode ser girado com o mouse, e os arquivos podem ser baixados.
 7. Anexar um esboço com cotas gera uma peça com essas medidas; anexar só uma foto gera um modelo plausível.
-8. No Windows, o instalador roda sem administrador, cria os atalhos, e o app abre com duplo clique e permite informar a chave pela interface.
+8. No modo Silhueta, um logo com furos gera uma peça fechada com os furos; no modo Litofania, uma foto gera uma placa fechada com espessura proporcional aos tons.
+9. No Windows, o instalador roda sem administrador, cria os atalhos, e o app abre com duplo clique e permite informar a chave pela interface.

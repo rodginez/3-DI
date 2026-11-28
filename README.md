@@ -8,6 +8,7 @@ Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
 ![Interface do prompt3d com o preview 3D de uma cantoneira gerada a partir de um esboço](docs/interface.jpg)
 
 - **Descreva ou mostre o objeto:** "suporte de parede para fone com 2 furos M4", uma foto, um esboço ou um desenho técnico com cotas.
+- **Modelos direto da imagem, sem IA:** o contorno de um logo ou desenho vira uma peça extrudada (silhueta), e uma foto vira uma litofania ou uma placa em relevo.
 - **Preview 3D interativo:** gire, aproxime e veja a peça sobre a mesa da sua impressora, em escala.
 - **Peças válidas para impressão:** a IA descreve a geometria; o app gera a malha, verifica se ela é fechada e se cabe na impressora e, se houver problema, pede a correção à IA automaticamente.
 - **Edição por texto:** "aumente os furos para M5", "deixe a base 10 mm mais larga".
@@ -21,6 +22,7 @@ Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
 - [Instalação no macOS e Linux](#instalação-no-macos-e-linux)
 - [Configurar a chave da API](#configurar-a-chave-da-api)
 - [Como usar](#como-usar)
+- [Modelos a partir de imagens](#modelos-a-partir-de-imagens)
 - [Configuração](#configuração)
 - [Gerar o instalador do Windows](#gerar-o-instalador-do-windows)
 - [Desenvolvimento](#desenvolvimento)
@@ -132,12 +134,49 @@ prompt3d generate --image esboco.png "30 mm de largura"
 # alterar um modelo gerado (cada geração salva um .scene.json)
 prompt3d edit cubo_com_furo.scene.json "aumente o furo para 8 mm"
 
+# modelos direto da imagem, sem IA (veja a seção abaixo)
+prompt3d from-image logo.png --size 50 --thickness 3
+prompt3d from-image foto.jpg -m litofania --size 100
+
 # converter uma cena em 3MF/STL sem usar IA
 prompt3d render examples/vaso.json -f stl
 
 # outras opções
 prompt3d generate "..." --model claude-opus-5-5 --printer a1mini -o peca.3mf
 prompt3d --help
+```
+
+---
+
+## Modelos a partir de imagens
+
+Ao anexar uma imagem na interface, escolha em **"Como usar a imagem"**:
+
+| Modo | O que faz | Bom para | Usa IA? |
+|---|---|---|---|
+| **IA interpreta** | O Claude analisa a imagem e modela a peça com primitivas, usando as cotas da imagem ou do texto. | Fotos de peças, esboços, desenhos técnicos. | Sim |
+| **Silhueta** | O contorno da imagem vira uma peça extrudada, com furos internos preservados. | Logos, chaveiros, placas recortadas, cortadores de biscoito, gabaritos. | Não |
+| **Relevo / litofania** | Os tons de cinza viram espessura. **Litofania:** escuro = mais grosso, para ver contra a luz. **Relevo:** claro = mais alto. | Litofanias para luminárias, placas com relevo de fotos. | Não |
+
+Os modos **Silhueta** e **Relevo** são calculados no seu computador: não precisam da chave da API, não têm custo e dão sempre o mesmo resultado. Use uma imagem por vez. A imagem continua anexada depois de gerar, para você ajustar os parâmetros e gerar de novo.
+
+**Silhueta**
+- Use um desenho escuro em fundo claro ou um PNG com fundo transparente. Para desenho claro em fundo escuro, marque **Inverter**.
+- Parâmetros: *maior lado* (mm), *espessura* (mm) e *limiar* de claro/escuro (0–255, automático por padrão).
+- O resultado é uma cena comum: dá para continuar na aba **Editar modelo** com a IA ("adicione um furo de 4 mm para chaveiro no topo").
+
+**Relevo / litofania**
+- Parâmetros: *maior lado* (mm), *espessura mínima* e *máxima* (padrão 0,8–3 mm), *moldura* (mm) e *inverter*.
+- Litofania: imprima em filamento branco, com preenchimento 100%, de preferência em pé. Fica ainda melhor com camadas finas (0,12 mm).
+- Fotos com bom contraste dão os melhores resultados.
+
+Na linha de comando:
+
+```bash
+prompt3d from-image logo.png                                   # silhueta, 60 mm, 4 mm de espessura
+prompt3d from-image logo.png --size 40 --thickness 2.4 --invert
+prompt3d from-image foto.jpg -m litofania --size 120 --border 4
+prompt3d from-image foto.jpg -m relevo --min 1.5 --max 4 --border 0
 ```
 
 ---

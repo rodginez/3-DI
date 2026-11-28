@@ -39,7 +39,7 @@ pub fn build(scene: &Scene, opts: &BuildOptions) -> Result<Built, Vec<String>> {
     if !validation.errors.is_empty() {
         return Err(validation.errors);
     }
-    let mut warnings = validation.warnings;
+    let warnings = validation.warnings;
     let solid = scene.evaluate(opts.segments).map_err(|e| vec![e])?;
     if solid.is_empty() {
         return Err(vec![format!(
@@ -47,7 +47,12 @@ pub fn build(scene: &Scene, opts: &BuildOptions) -> Result<Built, Vec<String>> {
             scene.root
         )]);
     }
-    let mut mesh = Mesh::from_solid(&solid);
+    let mesh = Mesh::from_solid(&solid);
+    place_and_check(mesh, opts, warnings)
+}
+
+/// Posiciona a malha na mesa e verifica volume, tamanho e qualidade.
+pub fn place_and_check(mut mesh: Mesh, opts: &BuildOptions, mut warnings: Vec<String>) -> Result<Built, Vec<String>> {
     mesh.compact();
     if mesh.triangles.is_empty() {
         return Err(vec!["the resulting mesh has no triangles".into()]);
@@ -101,6 +106,44 @@ pub fn build(scene: &Scene, opts: &BuildOptions) -> Result<Built, Vec<String>> {
         ));
     }
     Ok(Built { mesh, report, warnings })
+}
+
+/// Modo de derivação direta da imagem (sem IA).
+#[derive(Clone, Debug)]
+pub enum ImageMode {
+    Silhouette(crate::imaging::SilhouetteOptions),
+    Relief(crate::imaging::ReliefOptions),
+}
+
+/// Resultado de um modelo derivado de imagem. Relevos não têm cena (só malha).
+pub struct ImageBuild {
+    pub scene: Option<Scene>,
+    pub built: Built,
+    pub name: String,
+    pub description: String,
+}
+
+pub fn build_from_image(
+    img: &image::DynamicImage,
+    file_name: &str,
+    mode: &ImageMode,
+    opts: &BuildOptions,
+) -> anyhow::Result<ImageBuild> {
+    let fail = |errs: Vec<String>| anyhow::Error::new(SceneError(format!("não foi possível gerar o modelo:\n  - {}", errs.join("\n  - "))));
+    match mode {
+        ImageMode::Silhouette(o) => {
+            let (scene, mut warnings) = crate::imaging::silhouette_scene(img, file_name, o)?;
+            let mut built = build(&scene, opts).map_err(fail)?;
+            warnings.append(&mut built.warnings);
+            built.warnings = warnings;
+            Ok(ImageBuild { name: scene.name.clone(), description: scene.description.clone(), scene: Some(scene), built })
+        }
+        ImageMode::Relief(o) => {
+            let (mesh, name, description, warnings) = crate::imaging::relief_mesh(img, file_name, o)?;
+            let built = place_and_check(mesh, opts, warnings).map_err(fail)?;
+            Ok(ImageBuild { scene: None, built, name, description })
+        }
+    }
 }
 
 pub struct AiRun<'a> {

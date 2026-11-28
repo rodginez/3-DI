@@ -47,6 +47,12 @@ struct JobRequest {
     instruction: Option<String>,
     scene: Option<Value>,
     images: Vec<ImagePayload>,
+    /// Para mode = "image": "silhouette" ou "relief".
+    image_mode: Option<String>,
+    silhouette: Option<crate::imaging::SilhouetteOptions>,
+    relief: Option<crate::imaging::ReliefOptions>,
+    /// Nome do arquivo de imagem (para nomear o modelo).
+    image_name: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     base_url: Option<String>,
@@ -411,7 +417,8 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         pipeline::generate(&run, &opts)
     };
 
-    let (scene, built, description) = match req.mode.as_str() {
+    // (cena opcional, malha, nome do modelo, descrição/pedido)
+    let (scene, built, name, description): (Option<Scene>, Built, String, String) = match req.mode.as_str() {
         "generate" => {
             let (first, desc) = match nonempty(&req.prompt) {
                 Some(p) => (p.clone(), p),
@@ -419,7 +426,7 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
                 None => bail!("descreva o objeto ou anexe uma imagem"),
             };
             let (s, b) = ai(first)?;
-            (s, b, desc)
+            (Some(s.clone()), b, s.name, desc)
         }
         "edit" => {
             let Some(instruction) = nonempty(&req.instruction) else { bail!("descreva a alteração") };
@@ -427,27 +434,47 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
                 .context("cena atual inválida")?;
             let json = serde_json::to_string_pretty(&current)?;
             let (s, b) = ai(prompt::edit_message(&json, &instruction))?;
-            (s, b, instruction)
+            (Some(s.clone()), b, s.name, instruction)
         }
         "render" => {
             let s: Scene = serde_json::from_value(req.scene.context("envie uma cena")?).context("cena inválida")?;
             log(&format!("→ renderizando cena '{}'", s.name));
             let b = pipeline::build(&s, &opts).map_err(|errs| anyhow!("cena inválida:\n  - {}", errs.join("\n  - ")))?;
             let d = if s.description.is_empty() { s.name.clone() } else { s.description.clone() };
-            (s, b, d)
+            (Some(s.clone()), b, s.name, d)
+        }
+        "image" => {
+            let [img] = images.as_slice() else { bail!("anexe exatamente uma imagem para este modo") };
+            let mode = match req.image_mode.as_deref() {
+                Some("silhouette") => pipeline::ImageMode::Silhouette(req.silhouette.clone().unwrap_or_default()),
+                Some("relief") => pipeline::ImageMode::Relief(req.relief.clone().unwrap_or_default()),
+                other => bail!("modo de imagem desconhecido: {other:?}"),
+            };
+            let file_name = nonempty(&req.image_name)
+                .map(|n| n.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(n))
+                .unwrap_or_else(|| "imagem".into());
+            log(&format!("→ processando a imagem \"{file_name}\" ({})", match mode {
+                pipeline::ImageMode::Silhouette(_) => "silhueta",
+                pipeline::ImageMode::Relief(_) => "relevo/litofania",
+            }));
+            let decoded = crate::imaging::decode(&img.bytes())?;
+            let ib = pipeline::build_from_image(&decoded, &file_name, &mode, &opts)?;
+            (ib.scene, ib.built, ib.name, ib.description)
         }
         other => bail!("modo desconhecido '{other}'"),
     };
 
     // Salva 3MF, STL e cena no diretório de saída.
-    let p3mf = output::unique_path(&st.out_dir, &scene.name, "3mf");
+    let p3mf = output::unique_path(&st.out_dir, &name, "3mf");
     let stem = p3mf.file_stem().and_then(|s| s.to_str()).unwrap_or("modelo").to_string();
     let pstl = st.out_dir.join(format!("{stem}.stl"));
     let pscene = output::scene_path_for(&p3mf);
-    let meta = ExportMeta { title: &scene.name, description: &description };
+    let meta = ExportMeta { title: &name, description: &description };
     export::write(&p3mf, Format::ThreeMf, &built.mesh, &meta)?;
     export::write(&pstl, Format::Stl, &built.mesh, &meta)?;
-    std::fs::write(&pscene, serde_json::to_string_pretty(&scene)? + "\n")?;
+    if let Some(s) = &scene {
+        std::fs::write(&pscene, serde_json::to_string_pretty(s)? + "\n")?;
+    }
     log(&format!("✓ salvo em {}", p3mf.display()));
 
     let file_url = |p: &Path| format!("/files/{}", p.file_name().and_then(|n| n.to_str()).unwrap_or_default());
@@ -456,8 +483,8 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
     let indices: Vec<u32> = built.mesh.triangles.iter().flatten().copied().collect();
     let r = &built.report;
     Ok(json!({
-        "name": scene.name,
-        "description": scene.description,
+        "name": name,
+        "description": scene.as_ref().map(|s| s.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| description.clone()),
         "prompt": description,
         "scene": scene,
         "printer": {"name": cfg.output.printer_name, "size": cfg.output.printer},
@@ -470,7 +497,7 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         },
         "warnings": built.warnings,
         "mesh": {"positions": positions, "indices": indices},
-        "files": {"3mf": file_url(&p3mf), "stl": file_url(&pstl), "scene": file_url(&pscene)},
+        "files": {"3mf": file_url(&p3mf), "stl": file_url(&pstl), "scene": scene.as_ref().map(|_| file_url(&pscene))},
         "path": p3mf.display().to_string(),
     }))
 }

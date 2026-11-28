@@ -3,6 +3,7 @@
 mod config;
 mod export;
 mod geometry;
+mod imaging;
 mod llm;
 mod output;
 mod pipeline;
@@ -61,6 +62,40 @@ enum Command {
     /// Converte uma cena (.scene.json) em 3MF/STL, sem usar IA
     Render {
         scene: PathBuf,
+        #[command(flatten)]
+        out: OutArgs,
+    },
+    /// Gera um modelo direto dos pixels de uma imagem, sem IA: silhueta extrudada, litofania ou relevo
+    FromImage {
+        /// Imagem (PNG, JPEG, GIF, WEBP). Para silhueta: logo/desenho escuro em fundo claro ou PNG com transparência.
+        image: PathBuf,
+        /// silhueta | litofania | relevo
+        #[arg(short, long, default_value = "silhueta")]
+        mode: String,
+        /// Maior dimensão da peça em mm (padrão: 60 na silhueta, 100 no relevo/litofania)
+        #[arg(long)]
+        size: Option<f64>,
+        /// Silhueta: espessura da extrusão em mm (padrão 4)
+        #[arg(long)]
+        thickness: Option<f64>,
+        /// Silhueta: limiar de claro/escuro 0–255 (padrão: automático)
+        #[arg(long)]
+        threshold: Option<f64>,
+        /// Inverte cheio/vazio (silhueta) ou claro/escuro (relevo/litofania)
+        #[arg(long)]
+        invert: bool,
+        /// Relevo/litofania: espessura mínima em mm (padrão 0,8)
+        #[arg(long)]
+        min: Option<f64>,
+        /// Relevo/litofania: espessura máxima em mm (padrão 3)
+        #[arg(long)]
+        max: Option<f64>,
+        /// Relevo/litofania: largura da moldura em mm (padrão 3; 0 = sem moldura)
+        #[arg(long)]
+        border: Option<f64>,
+        /// Relevo/litofania: tamanho do pixel em mm (padrão 0,3)
+        #[arg(long)]
+        resolution: Option<f64>,
         #[command(flatten)]
         out: OutArgs,
     },
@@ -228,7 +263,39 @@ fn run(cli: Cli) -> Result<()> {
                 anyhow::Error::new(pipeline::SceneError(format!("cena inválida:\n  - {}", errs.join("\n  - "))))
             })?;
             let description = if s.description.is_empty() { s.name.clone() } else { s.description.clone() };
-            finish(&cfg, out, &s, &built, &description, false)
+            finish(&cfg, out, &s.name, Some(&s), &built, &description, false)
+        }
+        Command::FromImage { image, mode, size, thickness, threshold, invert, min, max, border, resolution, out } => {
+            let cfg = config::load(&overrides(&cli.config, None, Some(out)))?;
+            let mode = match mode.to_lowercase().as_str() {
+                "silhueta" | "silhouette" => {
+                    let d = imaging::SilhouetteOptions::default();
+                    pipeline::ImageMode::Silhouette(imaging::SilhouetteOptions {
+                        size: size.unwrap_or(d.size),
+                        thickness: thickness.unwrap_or(d.thickness),
+                        threshold: *threshold,
+                        invert: *invert,
+                    })
+                }
+                m @ ("litofania" | "lithophane" | "relevo" | "relief") => {
+                    let d = imaging::ReliefOptions::default();
+                    pipeline::ImageMode::Relief(imaging::ReliefOptions {
+                        kind: if m.starts_with('l') { imaging::ReliefKind::Lithophane } else { imaging::ReliefKind::Relief },
+                        size: size.unwrap_or(d.size),
+                        min: min.unwrap_or(d.min),
+                        max: max.unwrap_or(d.max),
+                        border: border.unwrap_or(d.border),
+                        resolution: resolution.unwrap_or(d.resolution),
+                        invert: *invert,
+                    })
+                }
+                other => bail!("modo desconhecido '{other}' (use silhueta, litofania ou relevo)"),
+            };
+            let bytes = std::fs::read(image).with_context(|| format!("lendo {}", image.display()))?;
+            let img = imaging::decode(&bytes).with_context(|| image.display().to_string())?;
+            let stem = image.file_stem().and_then(|s| s.to_str()).unwrap_or("imagem");
+            let ib = pipeline::build_from_image(&img, stem, &mode, &build_options(&cfg))?;
+            finish(&cfg, out, &ib.name, ib.scene.as_ref(), &ib.built, &ib.description, true)
         }
         Command::Config { action } => config_command(&cli.config, action),
         Command::Ui { port, out_dir, no_open } => {
@@ -281,29 +348,41 @@ fn ai_command(
         progress: &pipeline::stderr_progress,
     };
     let (scene, built) = pipeline::generate(&run, &build_options(cfg))?;
-    finish(cfg, out, &scene, &built, description, true)
+    finish(cfg, out, &scene.name, Some(&scene), &built, description, true)
 }
 
-fn finish(cfg: &Config, out: &OutArgs, scene: &Scene, built: &Built, description: &str, save_scene_default: bool) -> Result<()> {
+/// Grava o modelo (e a cena, se houver) e imprime o resumo.
+fn finish(
+    cfg: &Config,
+    out: &OutArgs,
+    name: &str,
+    scene: Option<&Scene>,
+    built: &Built,
+    description: &str,
+    save_scene_default: bool,
+) -> Result<()> {
     let format = cfg.output.format;
-    let output = out.output.clone().unwrap_or_else(|| output::unique_path(Path::new("."), &scene.name, format.extension()));
+    let output = out.output.clone().unwrap_or_else(|| output::unique_path(Path::new("."), name, format.extension()));
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).with_context(|| format!("criando {}", parent.display()))?;
     }
-    let meta = ExportMeta { title: &scene.name, description };
+    let meta = ExportMeta { title: name, description };
     export::write(&output, format, &built.mesh, &meta).with_context(|| format!("gravando {}", output.display()))?;
 
-    let scene_out = if out.no_save_scene {
-        None
-    } else {
-        out.save_scene.clone().or_else(|| save_scene_default.then(|| output::scene_path_for(&output)))
+    let scene_out = match scene {
+        Some(s) if !out.no_save_scene => {
+            let path = out.save_scene.clone().or_else(|| save_scene_default.then(|| output::scene_path_for(&output)));
+            if let Some(p) = &path {
+                std::fs::write(p, serde_json::to_string_pretty(s)? + "\n").with_context(|| format!("gravando {}", p.display()))?;
+            }
+            path
+        }
+        _ => None,
     };
-    if let Some(p) = &scene_out {
-        std::fs::write(p, serde_json::to_string_pretty(scene)? + "\n").with_context(|| format!("gravando {}", p.display()))?;
-    }
 
     let r = &built.report;
-    println!("✓ {} — {}", output.display(), if scene.description.is_empty() { &scene.name } else { &scene.description });
+    let summary = scene.map(|s| s.description.as_str()).filter(|d| !d.is_empty()).unwrap_or(description);
+    println!("✓ {} — {}", output.display(), summary);
     println!(
         "  {:.1} × {:.1} × {:.1} mm · volume {:.1} cm³ · {} triângulos / {} vértices · impressora {}",
         r.size.x,

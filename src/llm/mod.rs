@@ -86,6 +86,11 @@ impl ImageInput {
         Self::from_bytes(&bytes, &path.display().to_string())
     }
 
+    pub fn bytes(&self) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.decode(&self.data_base64).unwrap_or_default()
+    }
+
     /// Valida uma imagem recebida já em base64 (ex.: da interface).
     pub fn from_base64(data: &str, label: &str) -> anyhow::Result<ImageInput> {
         use base64::Engine;
