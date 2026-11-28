@@ -7,6 +7,10 @@ Como usar
   4. Gire o preview com o mouse; baixe o 3MF e abra no Bambu Studio.
   5. Para editar um modelo pronto, clique em "Abrir STL / 3MF" e descreva a mudanca
      na aba "Editar modelo" (ex.: "faca um furo de 5 mm no centro").
+  6. Para mostrar o que mudar, clique em "Anotar" (barra do visualizador): numere pecas,
+     circule regioes ou desenhe setas e cite as marcas no pedido ("aumente a peca 1 em 10 mm").
+  7. "Desfazer alteracao" (Ctrl + Z) volta ao modelo de antes da ultima alteracao.
+  Modelo Claude e esforco ficam logo acima do botao de enviar.
 
 Mantenha a janela preta (console) aberta enquanto usa o app; feche-a para encerrar.
 

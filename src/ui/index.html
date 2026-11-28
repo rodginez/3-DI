@@ -23,6 +23,8 @@
     --grid: #b9c0c8;
     --grid-major: #9aa3ad;
     --model: #e0662a;
+    --annot: #1565ff;
+    --annot-soft: #e3ecff;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
@@ -44,6 +46,8 @@
       --grid: #343c45;
       --grid-major: #47515c;
       --model: #f07a3d;
+      --annot: #5b93ff;
+      --annot-soft: #1a2640;
     }
   }
   * { box-sizing: border-box; }
@@ -166,6 +170,21 @@
   .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); margin-top: 10px; }
   .check input { width: auto; }
   .imode-box { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px 12px; }
+  #annotCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  main.annotating #viewport canvas { cursor: crosshair; }
+  main.annotating.orbit #viewport canvas { cursor: grab; }
+  .annot {
+    right: 12px; bottom: 12px; width: min(340px, calc(100% - 24px));
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.08); display: grid; gap: 6px;
+  }
+  .annot .row .btn { padding: 5px 6px; font-size: 13px; }
+  .annot .btn[aria-pressed="true"] { border-color: var(--annot); color: var(--annot); background: var(--annot-soft); }
+  .annot .hint { margin: 0; }
+  .btn.accent { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .quick { margin-top: 10px; }
+  .quick label { margin-top: 0; }
+  .quick select { padding: 7px 8px; }
   [hidden] { display: none !important; }
   @media (max-width: 860px) {
     body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; overflow-y: auto; height: auto; }
@@ -248,6 +267,21 @@
       </div>
       <p class="hint" id="promptHint">Descreva o objeto, com medidas se tiver. Ctrl/⌘ + Enter para enviar.</p>
       <p class="hint">Imagens: anexe, arraste para cá ou cole (Ctrl/⌘ + V). O modelo é feito a partir delas; o texto complementa (medidas, ajustes).</p>
+      <div class="row quick" id="quickAi">
+        <div>
+          <label for="qModel">Modelo Claude</label>
+          <select id="qModel" title="Modelo usado para gerar e editar">
+            <option value="claude-sonnet-5-5">Sonnet 5.5: equilibrado</option>
+            <option value="claude-opus-5-5">Opus 5.5: mais capaz</option>
+            <option value="claude-haiku-5-5">Haiku 5.5: rápido e barato</option>
+            <option value="claude-fable-5-2">Fable 5.2: o mais capaz, mais caro</option>
+          </select>
+        </div>
+        <div style="flex:0 0 42%">
+          <label for="qEffort">Esforço</label>
+          <select id="qEffort" title="Quanto o modelo raciocina: mais esforço costuma dar peças melhores, mas demora e custa mais"></select>
+        </div>
+      </div>
       <button class="btn primary" id="submit" type="submit">Gerar modelo</button>
     </form>
 
@@ -313,6 +347,22 @@
 
 <main>
   <div id="viewport"></div>
+  <canvas id="annotCanvas" hidden aria-label="Camada de anotação sobre o modelo"></canvas>
+  <div class="overlay annot" id="annotBar" hidden>
+    <div class="row" role="toolbar" aria-label="Ferramentas de anotação">
+      <button class="btn" type="button" data-tool="orbit" aria-pressed="false" title="Arraste para girar o modelo; as marcas acompanham">Girar</button>
+      <button class="btn" type="button" data-tool="number" aria-pressed="true" title="Clique para numerar uma peça">Número</button>
+      <button class="btn" type="button" data-tool="circle" aria-pressed="false" title="Arraste para circular uma região">Círculo</button>
+      <button class="btn" type="button" data-tool="arrow" aria-pressed="false" title="Arraste da origem até a ponta">Seta</button>
+      <button class="btn" type="button" data-tool="pen" aria-pressed="false" title="Desenho à mão livre">Caneta</button>
+    </div>
+    <div class="row">
+      <button class="btn" type="button" id="annotUndo" title="Desfazer a última marca (Ctrl/⌘ + Z)">Desfazer</button>
+      <button class="btn" type="button" id="annotClear">Limpar</button>
+    </div>
+    <p class="hint" id="annotHint"></p>
+    <button class="btn" type="button" id="annotClose">Sair da anotação</button>
+  </div>
   <div class="overlay empty" id="empty">
     <div><strong>Nenhum modelo ainda</strong>Descreva um objeto à esquerda e clique em “Gerar modelo”. Arraste para girar, role para aproximar e use o botão direito para mover.</div>
   </div>
@@ -322,11 +372,13 @@
     <button class="btn" data-view="front" title="Vista frontal">Frente</button>
     <button class="btn" data-view="side" title="Vista lateral">Lado</button>
     <button class="btn" data-view="top" title="Vista superior">Topo</button>
+    <button class="btn" id="undoEditBtn" hidden title="Volta ao modelo anterior à última alteração (Ctrl/⌘ + Z)">Desfazer alteração</button>
     <button class="btn" id="fitBtn" title="Enquadrar o modelo">Enquadrar</button>
     <button class="btn" id="plateBtn" aria-pressed="false" title="Mostrar a mesa inteira">Mesa</button>
     <button class="btn" id="spinBtn" aria-pressed="false" title="Girar automaticamente">Girar</button>
     <button class="btn" id="edgesBtn" aria-pressed="true" title="Mostrar arestas">Arestas</button>
     <button class="btn" id="wireBtn" aria-pressed="false" title="Malha em aramado">Aramado</button>
+    <button class="btn" id="annotBtn" aria-pressed="false" disabled title="Gere ou abra um modelo primeiro">Anotar</button>
   </div>
   <div class="overlay info" id="info" hidden>
     <h2><span id="infoName"></span><button class="collapse" id="collapseBtn" type="button" aria-expanded="true">recolher</button></h2>
@@ -498,6 +550,7 @@ renderer.setAnimationLoop(() => {
   // Vista de baixo: esconde a mesa para mostrar a base da peça.
   plateGroup.visible = camera.position.z >= 0;
   renderer.render(scene3, camera);
+  if (annotating) redrawAnnot();          // as marcas acompanham a câmera
 });
 
 applyTheme();
@@ -517,7 +570,7 @@ function toggle(btn, fn) {
     fn(on);
   });
 }
-toggle($('spinBtn'), (on) => { controls.autoRotate = on; });
+toggle($('spinBtn'), (on) => { controls.autoRotate = on && !annotating; });
 toggle($('edgesBtn'), (on) => { showEdges = on; if (edgeLines) edgeLines.visible = on; });
 toggle($('wireBtn'), (on) => { wireframe = on; materials.model.wireframe = on; });
 controls.addEventListener('start', () => { $('help').hidden = true; });
@@ -526,6 +579,385 @@ $('collapseBtn').addEventListener('click', () => {
   $('collapseBtn').textContent = collapsed ? 'detalhes' : 'recolher';
   $('collapseBtn').setAttribute('aria-expanded', String(!collapsed));
 });
+
+// ---------- Anotação sobre o modelo ----------
+// Cada marca é presa ao modelo: os pontos desenhados são projetados na superfície (raycast) e guardados em
+// coordenadas da cena (mm). A cada quadro eles são reprojetados na tela, então as marcas acompanham o modelo
+// ao girar ou aproximar. Elas só somem com "Limpar" ou ao desligar a anotação. Ao enviar o pedido, a vista
+// atual com as marcas vai como imagem para a IA, junto com a descrição em texto de cada marca.
+const annotCanvas = $('annotCanvas');
+const actx = annotCanvas.getContext('2d');
+const raycaster = new THREE.Raycaster();
+let annotating = false;
+let tool = 'number';
+let marks = [];               // { kind, n?, pts: [Vector3 (cena)], normal: Vector3|null, desc: string }
+let drawing = null;           // traço em andamento, em coordenadas de tela: { kind, pts: [[x, y], …] }
+
+const ANNOT_HINTS = {
+  orbit: 'Arraste para girar o modelo; as marcas acompanham.',
+  number: 'Clique numa peça para numerá-la e cite o número no pedido (ex.: “aumente a peça 2 em 5 mm”).',
+  circle: 'Arraste para circular a região que deve mudar.',
+  arrow: 'Arraste da origem até a ponta da seta.',
+  pen: 'Desenhe à mão livre. Um traço fechado marca a região de dentro.',
+};
+
+const sceneOffset = () => new THREE.Vector3(...((current && current.offset) || [0, 0, 0]));
+
+function annotSize() {
+  const w = annotCanvas.clientWidth, h = annotCanvas.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  if (annotCanvas.width !== Math.round(w * dpr) || annotCanvas.height !== Math.round(h * dpr)) {
+    annotCanvas.width = Math.round(w * dpr);
+    annotCanvas.height = Math.round(h * dpr);
+  }
+  return dpr;
+}
+
+/** Ponto da cena (mm) → posição na tela (px CSS) e se está à frente da câmera. */
+function toScreen(p, offset) {
+  const v = p.clone().add(offset).project(camera);
+  return { x: (v.x + 1) / 2 * annotCanvas.clientWidth, y: (1 - v.y) / 2 * annotCanvas.clientHeight, front: v.z < 1 };
+}
+
+/** Pixels por mm na profundidade do ponto (cena), na câmera atual. */
+function pxPerMm(p, offset) {
+  const w = p.clone().add(offset);
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  const depth = Math.max(w.sub(camera.position).dot(dir), 1e-3);
+  return annotCanvas.clientHeight / (2 * depth * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+}
+
+/** Marca presa ao modelo → forma em tela; marcas viradas para longe da câmera ficam esmaecidas. */
+function screenShape(m, offset) {
+  let pts = m.pts.map((p) => toScreen(p, offset));
+  if (m.kind === 'circle') {
+    // O círculo é sempre desenhado de frente, com o tamanho em mm que tinha quando foi feito.
+    const c = pts[0], k = pxPerMm(m.pts[0], offset);
+    pts = Array.from({ length: 40 }, (_, i) => ({
+      x: c.x + m.size[0] * k * Math.cos(i / 40 * Math.PI * 2), y: c.y + m.size[1] * k * Math.sin(i / 40 * Math.PI * 2), front: c.front,
+    }));
+  }
+  let faded = false;
+  if (m.normal) {
+    const anchor = m.pts[m.kind === 'arrow' ? 1 : 0].clone().add(offset);
+    faded = m.normal.dot(camera.position.clone().sub(anchor)) < 0;
+  }
+  return { kind: m.kind, n: m.n, pts: pts.map((s) => [s.x, s.y]), hidden: pts.some((s) => !s.front), faded };
+}
+
+/** Desenha formas em tela em `ctx` (coordenadas CSS multiplicadas por `scale`). */
+function drawShapes(ctx, shapes, scale) {
+  const color = css('--annot') || '#1565ff';
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const path = (m) => {
+    ctx.beginPath();
+    const [[x0, y0], [x1, y1] = [x0, y0]] = m.pts;
+    if (m.kind === 'pen' || m.kind === 'circle') {
+      m.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (m.kind === 'circle') ctx.closePath();
+    } else if (m.kind === 'circle-raw') {
+      ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+    } else if (m.kind === 'arrow') {
+      const a = Math.atan2(y1 - y0, x1 - x0), L = 14;
+      ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+      ctx.moveTo(x1 - L * Math.cos(a - 0.45), y1 - L * Math.sin(a - 0.45)); ctx.lineTo(x1, y1);
+      ctx.lineTo(x1 - L * Math.cos(a + 0.45), y1 - L * Math.sin(a + 0.45));
+    }
+  };
+  for (const m of shapes) {
+    if (m.hidden) continue;
+    ctx.globalAlpha = m.faded ? 0.35 : 1;
+    if (m.kind === 'number') {
+      const [x, y] = m.pts[0];
+      ctx.beginPath();
+      ctx.arc(x, y, 13, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(m.n), x, y + 0.5);
+      continue;
+    }
+    // Contorno branco por baixo: a marca aparece sobre o modelo, a mesa e o fundo.
+    path(m); ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke();
+    path(m); ctx.lineWidth = 3; ctx.strokeStyle = color; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function currentShapes() {
+  const offset = sceneOffset();
+  const shapes = marks.map((m) => screenShape(m, offset));
+  if (drawing) shapes.push(drawing.kind === 'circle' ? { kind: 'circle-raw', pts: drawing.pts } : drawing);
+  return shapes;
+}
+
+function redrawAnnot() {
+  const dpr = annotSize();
+  actx.setTransform(1, 0, 0, 1, 0, 0);
+  actx.clearRect(0, 0, annotCanvas.width, annotCanvas.height);
+  drawShapes(actx, currentShapes(), dpr);
+}
+
+function nextNumber() {
+  const used = marks.filter((m) => m.kind === 'number').map((m) => m.n);
+  return used.length ? Math.max(...used) + 1 : 1;
+}
+
+function updateAnnotUI() {
+  document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
+  $('annotUndo').disabled = marks.length === 0;
+  $('annotClear').disabled = marks.length === 0;
+  document.querySelector('main').classList.toggle('orbit', tool === 'orbit');
+  $('annotHint').textContent = ANNOT_HINTS[tool] + (marks.length
+    ? ' Ao aplicar a alteração, a vista atual e as marcas vão para a IA.'
+    : ' Rolar aproxima e o botão direito move, em qualquer ferramenta.');
+}
+
+function setAnnotating(on) {
+  if (on && (!current || !current.scene)) return;
+  annotating = on;
+  $('annotBtn').setAttribute('aria-pressed', String(on));
+  annotCanvas.hidden = !on;
+  $('annotBar').hidden = !on;
+  document.querySelector('main').classList.toggle('annotating', on);
+  $('help').hidden = true;
+  if (on) {
+    controls.autoRotate = false;
+    $('spinBtn').setAttribute('aria-pressed', 'false');
+    if (mode !== 'edit') setMode('edit');
+    redrawAnnot();
+    updateAnnotUI();
+  } else {
+    marks = []; drawing = null;
+  }
+}
+
+// ---- Entrada: com uma ferramenta de desenho, o botão esquerdo desenha; o resto vai para a câmera ----
+function canvasPos(ev) {
+  const r = annotCanvas.getBoundingClientRect();
+  return [ev.clientX - r.left, ev.clientY - r.top];
+}
+// Fase de captura no contêiner: roda antes do OrbitControls (que escuta no canvas do WebGL).
+container.parentElement.addEventListener('pointerdown', (ev) => {
+  if (!annotating || tool === 'orbit' || ev.button !== 0 || !modelMesh) return;
+  if (!container.contains(ev.target) && ev.target !== annotCanvas) return;
+  ev.stopPropagation();
+  ev.preventDefault();
+  const p = canvasPos(ev);
+  if (tool === 'number') { addMark({ kind: 'number', pts: [p] }); return; }
+  drawing = { kind: tool, pts: tool === 'pen' ? [p] : [p, p] };
+}, true);
+window.addEventListener('pointermove', (ev) => {
+  if (!drawing) return;
+  const p = canvasPos(ev);
+  if (drawing.kind === 'pen') {
+    const [lx, ly] = drawing.pts[drawing.pts.length - 1];
+    if (Math.hypot(p[0] - lx, p[1] - ly) >= 2) drawing.pts.push(p);
+  } else {
+    drawing.pts[1] = p;
+  }
+});
+function endStroke() {
+  if (!drawing) return;
+  const d = drawing;
+  drawing = null;
+  const [[x0, y0]] = d.pts, [x1, y1] = d.pts[d.pts.length - 1];
+  const big = d.kind === 'pen' ? d.pts.length >= 3 : Math.hypot(x1 - x0, y1 - y0) >= 8;
+  if (big) addMark(d);
+}
+window.addEventListener('pointerup', endStroke);
+window.addEventListener('pointercancel', endStroke);
+
+document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => { tool = b.dataset.tool; updateAnnotUI(); }));
+$('annotUndo').addEventListener('click', () => { marks.pop(); updateAnnotUI(); });
+$('annotClear').addEventListener('click', () => { marks = []; updateAnnotUI(); });
+$('annotClose').addEventListener('click', () => setAnnotating(false));
+$('annotBtn').addEventListener('click', () => setAnnotating(!annotating));
+document.addEventListener('keydown', (ev) => {
+  if (!annotating) return;
+  if (ev.key === 'z' && (ev.metaKey || ev.ctrlKey) && !ev.shiftKey && document.activeElement === document.body) {
+    ev.preventDefault(); marks.pop(); updateAnnotUI();
+  }
+  if (ev.key === 'Escape' && drawing) drawing = null;
+});
+
+// ---- Projeção na superfície ----
+const f1 = (v) => (Math.abs(v) < 0.05 ? 0 : v).toFixed(1);
+const fmtP = (p) => `(${f1(p.x)}, ${f1(p.y)}, ${f1(p.z)})`;
+const fmtDir = (v) => `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`;
+const FACE_NAMES = [['x', 1, '+X (right side)'], ['x', -1, '-X (left side)'], ['y', 1, '+Y (back)'], ['y', -1, '-Y (front)'], ['z', 1, '+Z (top)'], ['z', -1, '-Z (bottom)']];
+function faceName(n) {
+  for (const [k, s, name] of FACE_NAMES) if (n[k] * s > 0.9) return `faces ${name}`;
+  return `surface normal ${fmtDir(n)}`;
+}
+function sideWords(d) {
+  const w = [];
+  if (d.y < -0.35) w.push('front'); else if (d.y > 0.35) w.push('back');
+  if (d.x > 0.35) w.push('right'); else if (d.x < -0.35) w.push('left');
+  if (d.z > 0.35) w.push('top'); else if (d.z < -0.35) w.push('bottom');
+  return w.length ? w.join('-') : 'front';
+}
+const ndc = ([x, y]) => new THREE.Vector2((x / annotCanvas.clientWidth) * 2 - 1, -(y / annotCanvas.clientHeight) * 2 + 1);
+
+/** Ponto da superfície sob a posição de tela: { p (cena, mm), n, z (profundidade NDC) } ou null. */
+function surfaceAt(xy, offset) {
+  raycaster.setFromCamera(ndc(xy), camera);
+  const hit = raycaster.intersectObject(modelMesh, false)[0];
+  if (!hit) return null;
+  return { p: hit.point.clone().sub(offset), n: hit.face.normal.clone().normalize(), z: hit.point.clone().project(camera).z };
+}
+/** Ponto 3D (cena) sob a posição de tela na profundidade NDC `z`: prende ao modelo o que foi desenhado fora dele. */
+function unprojectAt(xy, z, offset) {
+  const v = ndc(xy);
+  return new THREE.Vector3(v.x, v.y, z).unproject(camera).sub(offset);
+}
+function modelDepth() {
+  const c = new THREE.Box3().setFromObject(modelMesh).getCenter(new THREE.Vector3());
+  return c.project(camera).z;
+}
+
+/** Vértice do modelo mais próximo na tela (até 80 px), para marcas feitas ao lado da peça. */
+function nearestOnScreen([x, y], offset) {
+  const pos = modelMesh.geometry.getAttribute('position');
+  const w = annotCanvas.clientWidth, h = annotCanvas.clientHeight;
+  const v = new THREE.Vector3();
+  let best = null, bestD = 80;
+  const step = Math.max(1, Math.floor(pos.count / 60000));
+  for (let i = 0; i < pos.count; i += step) {
+    v.fromBufferAttribute(pos, i);
+    const s = v.clone().project(camera);
+    const d = Math.hypot((s.x + 1) / 2 * w - x, (1 - s.y) / 2 * h - y);
+    if (d < bestD) { bestD = d; best = v.clone().sub(offset); }
+  }
+  return best;
+}
+function bboxText(hits) {
+  const b = new THREE.Box3();
+  for (const h of hits) b.expandByPoint(h.p);
+  return `x ${f1(b.min.x)}..${f1(b.max.x)}, y ${f1(b.min.y)}..${f1(b.max.y)}, z ${f1(b.min.z)}..${f1(b.max.z)}`;
+}
+/** Amostra até ~80 pontos dentro de uma região de tela e projeta na superfície. */
+function regionHits(minX, minY, maxX, maxY, inside, offset) {
+  const hits = [];
+  const n = 9;
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
+    const p = [minX + (maxX - minX) * i / n, minY + (maxY - minY) * j / n];
+    if (!inside(p)) continue;
+    const h = surfaceAt(p, offset);
+    if (h) hits.push(h);
+  }
+  return hits;
+}
+function inPolygon([x, y], pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function describeRegion(label, hits) {
+  if (!hits.length) return `- ${label}: drawn outside the model (no surface under it).`;
+  const faces = [...new Set(hits.map((h) => faceName(h.n)))].slice(0, 3).join('; ');
+  return `- ${label}: marks the model surface within ${bboxText(hits)} mm (${faces}).`;
+}
+function avgNormal(hits) {
+  if (!hits.length) return null;
+  const n = new THREE.Vector3();
+  for (const h of hits) n.add(h.n);
+  return n.lengthSq() > 1e-9 ? n.normalize() : null;
+}
+/** Prende uma lista de pontos de tela ao modelo (superfície, ou a profundidade das partes atingidas). */
+function anchorPoints(pts, offset, hits) {
+  const z = hits.length ? hits.reduce((s, h) => s + h.z, 0) / hits.length : modelDepth();
+  return pts.map((xy) => { const h = surfaceAt(xy, offset); return h ? h.p : unprojectAt(xy, z, offset); });
+}
+
+/** Converte o traço de tela numa marca presa ao modelo, com sua descrição para a IA. */
+function addMark(d) {
+  const offset = sceneOffset();
+  camera.updateMatrixWorld();
+  const count = (k) => marks.filter((m) => m.kind === k).length + 1;
+  let mark;
+  if (d.kind === 'number') {
+    const n = nextNumber();
+    const h = surfaceAt(d.pts[0], offset);
+    let desc;
+    if (h) desc = `- Number ${n}: on the model surface at ${fmtP(h.p)} mm (${faceName(h.n)}).`;
+    else {
+      const near = nearestOnScreen(d.pts[0], offset);
+      desc = near ? `- Number ${n}: placed next to the model; nearest model point on screen ${fmtP(near)} mm.` : `- Number ${n}: placed away from the model.`;
+    }
+    mark = { kind: 'number', n, pts: [h ? h.p : unprojectAt(d.pts[0], modelDepth(), offset)], normal: h ? h.n : null, desc };
+  } else if (d.kind === 'circle') {
+    const [[x0, y0], [x1, y1]] = d.pts;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = Math.max(Math.abs(x1 - x0) / 2, 1), ry = Math.max(Math.abs(y1 - y0) / 2, 1);
+    const hits = regionHits(cx - rx, cy - ry, cx + rx, cy + ry, ([x, y]) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1, offset);
+    const c = surfaceAt([cx, cy], offset);
+    // Centro preso na profundidade da região marcada (não no fundo atrás da peça); raios guardados em mm.
+    const z = c ? c.z : hits.length ? hits.reduce((s, h) => s + h.z, 0) / hits.length : modelDepth();
+    const center = c ? c.p : unprojectAt([cx, cy], z, offset);
+    const k = pxPerMm(center, offset);
+    mark = { kind: 'circle', pts: [center], size: [rx / k, ry / k], normal: avgNormal(hits),
+      desc: describeRegion(`Circle ${count('circle')}`, hits) + (c ? ` Its centre is over ${fmtP(c.p)} mm.` : '') };
+  } else if (d.kind === 'arrow') {
+    const [tail, tip] = d.pts;
+    const h = surfaceAt(tip, offset);
+    const near = h ? h.p : nearestOnScreen(tip, offset);
+    const z = h ? h.z : modelDepth();
+    const n = count('arrow');
+    mark = { kind: 'arrow', pts: [unprojectAt(tail, z, offset), h ? h.p : unprojectAt(tip, z, offset)], normal: h ? h.n : null,
+      desc: near ? `- Arrow ${n}: points at ${fmtP(near)} mm${h ? ` (${faceName(h.n)})` : ' (tip next to the model)'}.` : `- Arrow ${n}: points away from the model.` };
+  } else {
+    const pts = d.pts;
+    const [sx, sy] = pts[0], [ex, ey] = pts[pts.length - 1];
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const span = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const closed = span > 30 && Math.hypot(ex - sx, ey - sy) < Math.max(25, span * 0.25);
+    const every = Math.max(1, Math.floor(pts.length / 40));
+    const strokeHits = pts.filter((_, i) => i % every === 0).map((p) => surfaceAt(p, offset)).filter(Boolean);
+    const hits = closed
+      ? regionHits(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), (p) => inPolygon(p, pts), offset)
+      : strokeHits;
+    const n = count('pen');
+    mark = { kind: 'pen', pts: anchorPoints(pts.filter((_, i) => i % Math.max(1, Math.floor(pts.length / 120)) === 0 || i === pts.length - 1), offset, strokeHits),
+      normal: avgNormal(hits), desc: describeRegion(closed ? `Closed freehand loop ${n}` : `Freehand stroke ${n}`, hits) };
+  }
+  marks.push(mark);
+  updateAnnotUI();
+}
+
+/** Texto (em inglês, como o resto do prompt) com a vista atual e todas as marcas. */
+function describeMarks() {
+  camera.updateMatrixWorld();
+  const toCam = camera.position.clone().sub(controls.target).normalize();
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  return [
+    `View from the ${sideWords(toCam)} (direction from the model to the camera ${fmtDir(toCam)}; screen right ≈ ${fmtDir(right)}, screen up ≈ ${fmtDir(up)}). Marks drawn faded face away from the camera.`,
+    ...marks.map((m) => m.desc),
+  ].join('\n');
+}
+
+/** Imagem da vista atual com as marcas (JPEG, lado maior até MAX_SIDE) e a descrição para a IA. */
+function annotatedView() {
+  renderer.render(scene3, camera);       // o buffer do WebGL só é válido logo após renderizar
+  const src = renderer.domElement;
+  const scale = Math.min(1, MAX_SIDE / Math.max(src.width, src.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * scale);
+  c.height = Math.round(src.height * scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  const offset = sceneOffset();
+  drawShapes(ctx, marks.map((m) => screenShape(m, offset)), c.width / annotCanvas.clientWidth);
+  return { data: c.toDataURL('image/jpeg', 0.9), note: describeMarks() };
+}
 
 // ---------- Interface ----------
 function log(text, cls) {
@@ -562,11 +994,44 @@ function setMode(m) {
 $('tabGenerate').addEventListener('click', () => setMode('generate'));
 $('tabEdit').addEventListener('click', () => { if (current) setMode('edit'); });
 
+// Seletores rápidos de modelo e esforço, sincronizados com os campos das Configurações.
+const EFFORT_LABELS = { low: 'baixo', medium: 'médio', high: 'alto', xhigh: 'muito alto', max: 'máximo' };
+// Esforço que a API usa quando o pedido não define um (Opus 5.5 e Haiku 5.5: médio; os demais: alto).
+const MODEL_DEFAULT_EFFORT = { 'claude-opus-5-5': 'medium', 'claude-haiku-5-5': 'medium' };
+function syncQuick() {
+  const m = $('model').value, q = $('qModel');
+  let custom = q.querySelector('option[data-custom]');
+  if ([...q.options].some((o) => !o.dataset.custom && o.value === m)) {
+    if (custom) custom.remove();
+  } else {
+    if (!custom) { custom = new Option(); custom.dataset.custom = '1'; q.add(custom); }
+    custom.value = m;
+    custom.textContent = m || '(defina nas Configurações)';
+  }
+  q.value = m;
+  const def = EFFORT_LABELS[MODEL_DEFAULT_EFFORT[m] || 'high'];
+  for (const sel of [$('effort'), $('qEffort')]) if (sel.options.length) sel.options[0].textContent = `padrão (${def})`;
+  $('qEffort').value = $('effort').value;
+  $('quickAi').hidden = $('provider').value !== 'anthropic';
+}
+$('qModel').addEventListener('change', () => {
+  $('model').value = $('qModel').value;
+  store.set('model', $('model').value);
+  updateProviderFields();
+});
+$('qEffort').addEventListener('change', () => {
+  $('effort').value = $('qEffort').value;
+  store.set('effort', $('effort').value);
+  updateProviderFields();
+});
+
 function updateProviderFields() {
+  syncQuick();
   const anth = $('provider').value === 'anthropic';
   $('effortRow').hidden = !anth;
   $('baseUrlRow').hidden = anth;
-  const tag = `${$('provider').value} / ${$('model').value || '—'}`;
+  const eff = anth && $('effort').value ? ` · esforço ${EFFORT_LABELS[$('effort').value] || $('effort').value}` : '';
+  const tag = `${$('provider').value} / ${$('model').value || '—'}${eff}`;
   $('modelTag').textContent = tag;
 }
 
@@ -590,7 +1055,12 @@ async function loadConfig() {
   const r = await fetch('/api/config');
   config = await r.json();
   if (!r.ok) throw new Error(config.error || 'falha ao ler configuração');
-  for (const e of config.efforts) $('effort').add(new Option(e, e));
+  $('qEffort').add(new Option('padrão', ''));
+  for (const e of config.efforts) {
+    const label = EFFORT_LABELS[e] ? `${EFFORT_LABELS[e]} (${e})` : e;
+    $('effort').add(new Option(label, e));
+    $('qEffort').add(new Option(EFFORT_LABELS[e] || e, e));
+  }
   for (const p of config.printers) $('printer').add(new Option(`${p.name} (${p.size.join(' × ')} mm)`, p.name));
   const defaults = {
     provider: config.provider, model: config.model, baseUrl: '', effort: config.effort || '',
@@ -608,7 +1078,8 @@ async function loadConfig() {
 function applyKeyState(forceForm = false) {
   $('keyEnv').textContent = config.key_env;
   const src = { env: 'definida pela variável de ambiente', saved: 'salva neste computador', none: 'não configurada' }[config.key_source];
-  $('keyState').textContent = config.has_key ? `${config.key_masked} — ${src}` : 'não configurada';
+  // Nenhum caractere da chave chega à página: mostra só se ela existe e de onde vem.
+  $('keyState').textContent = config.has_key ? `•••••••• configurada — ${src}` : 'não configurada';
   $('keyRemove').hidden = config.key_source !== 'saved';
   const needs = !config.has_key && config.provider === 'anthropic';
   $('keyWarning').hidden = !(needs || forceForm);
@@ -627,7 +1098,7 @@ async function saveKey(key) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `erro ${r.status}`);
-    Object.assign(config, { has_key: data.has_key, key_source: data.key_source, key_masked: data.key_masked, key_env: data.key_env });
+    Object.assign(config, { has_key: data.has_key, key_source: data.key_source, key_env: data.key_env });
     $('keyInput').value = '';
     applyKeyState();
     log(key ? '✓ chave da API salva' : 'chave da API removida', key ? 'ok' : '');
@@ -650,10 +1121,13 @@ function setBusy(on, text = 'Gerando…') {
   $('submit').disabled = on;
   $('sceneFile').disabled = on;
   $('modelInput').disabled = on;
+  $('annotBtn').disabled = on || !(current && current.scene);
+  updateUndoEdit();
 }
 
 async function runJob(payload, label) {
   if (busy) return;
+  const before = current;           // modelo que está sendo alterado (para desfazer)
   setBusy(true, label);
   $('log').dataset.fresh = '0';
   let shown = 0;
@@ -676,7 +1150,11 @@ async function runJob(payload, label) {
         job.result.refImages = pendingRefs;
         // Nos modos sem IA a imagem fica anexada, para ajustar parâmetros e gerar de novo.
         if (payload.mode === 'generate' || payload.mode === 'edit') { attachments = []; renderThumbs(); $('prompt').value = ''; }
-        addResult(job.result);
+        // Depois de uma alteração a câmera fica onde estava, para o usuário não perder a referência.
+        const isEdit = payload.mode === 'edit' || (payload.mode === 'import' && !!payload.instruction);
+        // Um nível de desfazer: guarda o par (antes, depois) da última alteração aplicada.
+        if (isEdit && before) lastEdit = { before, after: job.result };
+        addResult(job.result, { keepView: isEdit });
         break;
       }
       if (job.status === 'error') { log('Erro: ' + job.error, 'err'); break; }
@@ -739,6 +1217,7 @@ function renderThumbs() {
   });
   $('attachBtn').hidden = attachments.length >= MAX_IMAGES;
   updateImageMode();
+  if (annotating) updateAnnotUI();
 }
 
 // ---------- Modo de uso da imagem: IA, silhueta ou relevo ----------
@@ -833,7 +1312,14 @@ $('form').addEventListener('submit', async (ev) => {
   if (mode === 'edit') { payload.instruction = text; payload.scene = current.scene; }
   else payload.prompt = text;
   payload.images = attachments.map((a) => ({ data: a.dataUrl }));
-  pendingRefs = attachments.map((a) => a.dataUrl);
+  // Com anotações, a vista atual com as marcas vai junto (as marcas continuam na tela).
+  if (mode === 'edit' && annotating && marks.length) {
+    const limit = current.imported ? MAX_IMAGES - 1 : MAX_IMAGES;   // modelo importado: o app já envia uma imagem
+    if (payload.images.length >= limit) { log(`Com anotações, anexe no máximo ${limit - 1} imagem(ns): a vista anotada também conta.`, 'err'); return; }
+    payload.images.push(annotatedView());
+    log(`→ vista anotada com ${marks.length} marca(s) enviada junto`, 'step');
+  }
+  pendingRefs = payload.images.map((i) => i.data);
   runJob(payload, mode === 'edit' ? 'Editando…' : 'Gerando…');
 });
 $('prompt').addEventListener('keydown', (ev) => {
@@ -887,7 +1373,13 @@ $('modelInput').addEventListener('change', async () => {
 
 function fmt(n, d = 1) { return n.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }); }
 
-function show(result) {
+function show(result, { keepView = false } = {}) {
+  // As marcas valem para o modelo em que foram feitas: um modelo novo (alteração aplicada, geração ou outro item do
+  // histórico) começa sem marcas. A anotação continua ligada, exceto em relevos e litofanias, que não são editáveis.
+  if (annotating) {
+    if (!result.scene) setAnnotating(false);
+    else if (result !== current) { marks = []; drawing = null; updateAnnotUI(); }
+  }
   current = result;
   buildPlate(result.printer.size);
   setModel(result.mesh);
@@ -928,14 +1420,50 @@ function show(result) {
   // Relevos/litofanias não têm cena: não dá para editar com a IA.
   $('tabEdit').disabled = !result.scene;
   $('tabEdit').title = result.scene ? '' : 'Relevos e litofanias não podem ser editados pela IA';
+  $('annotBtn').disabled = busy || !result.scene;
+  $('annotBtn').title = result.scene ? 'Desenhar sobre o modelo para indicar o que mudar' : 'Relevos e litofanias não podem ser editados pela IA';
   if (mode === 'edit') setMode(result.scene ? 'edit' : 'generate');
   renderHistory();
-  frame('iso');
+  if (!keepView) frame('iso');
+  updateUndoEdit();
 }
 
-function addResult(result) {
+// ---------- Desfazer / refazer a última alteração ----------
+let lastEdit = null;               // { before, after }: modelos antes e depois da última alteração
+function updateUndoEdit() {
+  const b = $('undoEditBtn');
+  const state = !lastEdit ? null : current === lastEdit.after ? 'undo' : current === lastEdit.before ? 'redo' : null;
+  b.hidden = !state;
+  b.disabled = busy;
+  b.textContent = state === 'redo' ? 'Refazer alteração' : 'Desfazer alteração';
+  b.title = state === 'redo'
+    ? 'Reaplica a alteração desfeita (Ctrl/⌘ + Shift + Z)'
+    : 'Volta ao modelo anterior à última alteração (Ctrl/⌘ + Z)';
+  b.dataset.state = state || '';
+}
+function undoRedoEdit(want) {
+  if (!lastEdit || busy) return false;
+  const state = $('undoEditBtn').dataset.state;
+  if (want && want !== state) return false;
+  if (state === 'undo') { show(lastEdit.before, { keepView: true }); log('Alteração desfeita: voltou ao modelo anterior.'); }
+  else if (state === 'redo') { show(lastEdit.after, { keepView: true }); log('Alteração refeita.'); }
+  else return false;
+  return true;
+}
+$('undoEditBtn').addEventListener('click', () => undoRedoEdit());
+document.addEventListener('keydown', (ev) => {
+  if (ev.key.toLowerCase() !== 'z' || !(ev.metaKey || ev.ctrlKey)) return;
+  // Em campos de texto o atalho é do campo, exceto na caixa do pedido vazia (que recebe o foco depois de cada
+  // alteração); com marcas na tela, Ctrl/⌘+Z desfaz a última marca.
+  const el = document.activeElement;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !(el === $('prompt') && !el.value)) return;
+  if (annotating && marks.length && !ev.shiftKey) return;
+  if (undoRedoEdit(ev.shiftKey ? 'redo' : 'undo')) ev.preventDefault();
+});
+
+function addResult(result, opts) {
   history.unshift(result);
-  show(result);
+  show(result, opts);
 }
 
 function renderHistory() {

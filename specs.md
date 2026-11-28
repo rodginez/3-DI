@@ -138,7 +138,7 @@ A chave nunca é gravada no arquivo de configuração nem impressa (`config show
 Ordem de busca: variável de ambiente (`api_key_env`) e, se ausente, `credentials.toml` no diretório do usuário
 (ao lado do `config.toml`), arquivo gravado **somente** quando o usuário informa a chave na interface
 (permissão 600 em Unix; no Windows, `%APPDATA%` já é restrito ao usuário). A interface permite alterar e remover a chave
-e nunca recebe o valor completo (só a versão mascarada). Para provedores locais (ex.: Ollama), a chave é opcional.
+e nunca recebe nenhum caractere da chave: só se ela existe e de onde vem (variável de ambiente ou arquivo). Para provedores locais (ex.: Ollama), a chave é opcional.
 
 ### 4.4 Perfis de impressora embutidos
 
@@ -434,6 +434,8 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
   anexar imagens (botão, arrastar e soltar ou colar com Ctrl/⌘+V; miniaturas com remoção);
   com imagem anexada, escolha de **como usar a imagem** (IA interpreta / Silhueta / Relevo-litofania) e seus parâmetros;
   formulário da chave da API quando não há chave configurada;
+  seletores rápidos de **modelo Claude** (Sonnet 5.5, Opus 5.5, Haiku 5.5, Fable 5.2; outro modelo definido nas
+  configurações aparece como opção extra) e **esforço** (padrão do modelo ou low…max), sincronizados com as configurações;
   configurações recolhíveis (provedor, modelo, endpoint, esforço, tentativas, impressora, resolução —
   lembradas no navegador); **abrir STL / 3MF** (botão, seção "Abrir modelo existente" ou arrastar o arquivo), que
   mostra o modelo e ativa a aba *Editar modelo*; abrir cena `.scene.json` existente; log de atividade em tempo real
@@ -442,6 +444,19 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
   modelo com sombreamento por ângulo de vinco (30°) e arestas destacadas. Controles: arrastar = girar,
   rolar = zoom, botão direito = mover; vistas Iso/Frente/Lado/Topo, Enquadrar, Mesa inteira, giro automático,
   arestas e aramado. Ao olhar por baixo, a mesa é ocultada para mostrar a base.
+- **Desfazer/refazer alteração** (um nível): depois de uma alteração aplicada, o botão *Desfazer alteração* na barra
+  do visualizador (Ctrl/⌘+Z fora de campos de texto e sem marcas na tela) mostra o modelo anterior e vira *Refazer
+  alteração* (Ctrl/⌘+Shift+Z). Só a última alteração é guardada; a câmera mantém a vista.
+- **Anotação** (botão *Anotar*, com modelo editável): ferramentas Girar, Número (numera peças), Círculo, Seta e
+  Caneta; desfazer (Ctrl/⌘+Z) e limpar. Cada marca é presa ao modelo no momento em que é feita: os pontos são
+  projetados na superfície (raycast) ou, fora dela, na profundidade da região marcada, e guardados em coordenadas da
+  cena (`posição na mesa − offset`); a cada quadro são reprojetados, então acompanham giro, zoom e as vistas. Marcas
+  viradas para longe da câmera ficam esmaecidas. Com uma ferramenta de desenho, o botão esquerdo desenha; rolagem e
+  botão direito continuam controlando a câmera. As marcas saem com Limpar/Desfazer, ao desligar a anotação ou quando outro modelo é exibido (alteração aplicada, nova geração, item do histórico); depois de uma alteração a câmera mantém a vista.
+  Ao aplicar uma alteração com marcas, a vista atual é capturada como JPEG (lado maior até 1568 px) e enviada com
+  uma descrição em texto: direção da câmera e, para cada marca, o ponto ou a região da superfície sob ela, em mm no
+  sistema da cena e com a face atingida (calculados quando a marca é feita). Traço fechado à mão livre é tratado
+  como região. A IA recebe as descrições numeradas pela posição da imagem na mensagem (`prompt::annotation_context`).
 - **Painel de informações** (recolhível): nome, descrição, dimensões, volume, triângulos, avisos,
   botões para baixar 3MF / STL / cena e o caminho onde foi salvo.
 - Tema claro/escuro conforme o sistema; layout empilhado em telas estreitas.
@@ -452,10 +467,10 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
 |--------|------|--------|
 | GET | `/` | Página da interface. |
 | GET | `/api/config` | Padrões efetivos, impressoras disponíveis, se há chave (nunca a chave). |
-| POST | `/api/jobs` | Inicia um job `generate` / `edit` / `render` / `image` (com `images: [{data}]`; em `image`: `image_mode` = `silhouette`\|`relief` e os parâmetros em `silhouette` / `relief`); retorna `{id}`. |
+| POST | `/api/jobs` | Inicia um job `generate` / `edit` / `render` / `image` (com `images: [{data, note?}]`, em que `note` descreve as marcas de uma vista anotada, até 4000 caracteres; em `image`: `image_mode` = `silhouette`\|`relief` e os parâmetros em `silhouette` / `relief`); retorna `{id}`. |
 | POST | `/api/upload` | Corpo binário (STL/3MF, até 256 MB), nome no cabeçalho `X-File-Name` (URL-encoded); grava em `<saída>/importados` e retorna `{source, name}`. Um job `import` (`source`, `source_name`, `instruction` opcional) lê o arquivo e cria a cena inicial; com instrução, já aplica a edição por IA. |
 | POST | `/api/key` | Salva (ou remove, se vazia) a chave da API do provedor; retorna o estado mascarado. |
-| GET | `/api/jobs/{id}` | Status, log, progresso do streaming e resultado (malha indexada, relatório, URLs dos arquivos). |
+| GET | `/api/jobs/{id}` | Status, log, progresso do streaming e resultado (malha indexada, relatório, URLs dos arquivos e `offset`: posição na mesa = posição na cena + `offset`, em mm). |
 | GET | `/files/{nome}` | Download de arquivos do diretório de saída. |
 
 Cada job roda numa thread própria (pilha grande para o CSG). Os arquivos 3MF, STL e a cena são salvos em `--out-dir` (padrão `Documentos/prompt3d`).

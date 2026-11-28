@@ -32,6 +32,8 @@ pub struct Built {
     pub mesh: Mesh,
     pub report: MeshReport,
     pub warnings: Vec<String>,
+    /// Translação aplicada para pôr o modelo na mesa: posição na mesa = posição na cena + offset (mm).
+    pub offset: Vec3,
 }
 
 /// Não foi possível obter uma cena válida após todas as tentativas.
@@ -125,7 +127,7 @@ pub fn place_and_check(mut mesh: Mesh, opts: &BuildOptions, mut warnings: Vec<St
             report.open_edges
         ));
     }
-    Ok(Built { mesh, report, warnings })
+    Ok(Built { mesh, report, warnings, offset: d })
 }
 
 /// Modo de derivação direta da imagem (sem IA).

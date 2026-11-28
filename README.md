@@ -12,8 +12,9 @@ Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
 - **Preview 3D interativo:** gire, aproxime e veja a peça sobre a mesa da sua impressora, em escala.
 - **Peças válidas para impressão:** a IA descreve a geometria; o app gera a malha, verifica se ela é fechada e se cabe na impressora e, se houver problema, pede a correção à IA automaticamente.
 - **Edição por texto:** "aumente os furos para M5", "deixe a base 10 mm mais larga".
+- **Anote o modelo para mostrar o que mudar:** numere peças, circule regiões e desenhe setas sobre a vista 3D, e peça "aumente a peça 2 em 5 mm" ou "faça um furo onde está a seta".
 - **Abra e edite STL e 3MF existentes:** abra um arquivo (inclusive projetos do Bambu Studio), veja medidas e volume, e altere com prompts: "faça um furo de 5 mm no centro", "adicione uma aba com furo para parafuso", "corte 2 mm da base".
-- **Modelo de IA configurável:** Claude Sonnet 5.5 por padrão; também aceita outros modelos Claude e qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama, LM Studio…).
+- **Modelo de IA configurável:** Claude Sonnet 5.5 por padrão, com modelo (Sonnet, Opus, Haiku ou Fable) e esforço escolhidos ao lado do botão de enviar; também aceita outros modelos Claude e qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama, LM Studio…).
 
 ---
 
@@ -118,8 +119,13 @@ Abra o app (atalho no Windows, ou `prompt3d` no terminal). Ele abre no navegador
 1. **Gerar:** descreva o objeto, com medidas se tiver, e/ou **anexe imagens** (botão *Anexar imagem*, arrastar e soltar, ou colar com Ctrl/⌘+V; até 4). Clique em **Gerar modelo**.
 2. **Visualizar:** arraste para girar, use a rolagem para aproximar e o botão direito para mover. Os botões *Iso / Frente / Lado / Topo / Enquadrar / Mesa / Girar / Arestas / Aramado* ajudam na inspeção.
 3. **Ajustar:** na aba **Editar modelo**, peça mudanças ("furos de 5 mm", "cantos chanfrados").
-4. **Abrir um modelo existente:** clique em **Abrir STL / 3MF** (ou arraste o arquivo para a barra lateral) e depois peça as mudanças na aba **Editar modelo**. Veja [Abrir e editar STL e 3MF](#abrir-e-editar-stl-e-3mf).
-5. **Imprimir:** clique em **Baixar 3MF** (ou STL) e abra no Bambu Studio. Os arquivos também são salvos automaticamente em `Documentos/prompt3d`.
+   - **Anotar:** clique em **Anotar** (barra do visualizador). Use **Número** para numerar peças, **Círculo** para marcar uma região, **Seta** para apontar um local e **Caneta** para desenhar à mão livre (um traço fechado marca a região de dentro). Descreva a mudança citando as marcas ("aumente a peça 1 em 10 mm", "alargue o rasgo circulado") e clique em **Aplicar alteração**.
+   - As marcas ficam presas ao modelo: acompanham ao girar (ferramenta **Girar**, ou os botões de vista), aproximar (rolagem) e mover (botão direito). Elas saem com **Limpar**, **Desfazer**, ao desligar o **Anotar** ou quando o modelo é regerado (a anotação continua ligada para marcar a peça nova).
+   - Ao aplicar, a vista atual com as marcas vai como imagem para a IA, junto com a posição de cada marca na peça, em mm. Marcas do outro lado da peça aparecem esmaecidas.
+   - **Desfazer alteração:** o botão na barra do visualizador (ou Ctrl/⌘+Z) volta ao modelo de antes da última alteração; ele vira **Refazer alteração** (Ctrl/⌘+Shift+Z) para reaplicá-la. Vale para a última alteração; todos os modelos da sessão também ficam no histórico.
+4. **Modelo e esforço:** abaixo do texto, escolha o modelo Claude (Sonnet 5.5 equilibrado, Opus 5.5 mais capaz, Haiku 5.5 rápido e barato, Fable 5.2 o mais capaz e mais caro) e o esforço (de baixo a máximo). Mais esforço costuma dar peças melhores, mas demora e custa mais. A escolha fica salva e também aparece em *Configurações*.
+5. **Abrir um modelo existente:** clique em **Abrir STL / 3MF** (ou arraste o arquivo para a barra lateral) e depois peça as mudanças na aba **Editar modelo**. Veja [Abrir e editar STL e 3MF](#abrir-e-editar-stl-e-3mf).
+6. **Imprimir:** clique em **Baixar 3MF** (ou STL) e abra no Bambu Studio. Os arquivos também são salvos automaticamente em `Documentos/prompt3d`.
 
 Dicas para bons resultados:
 - Dê as medidas principais e o uso da peça ("para parafuso M4", "encaixe em tubo de 25 mm").
@@ -286,7 +292,7 @@ O instalador é feito com o [NSIS](https://nsis.sourceforge.io) (Nullsoft Script
 A pasta `dist/` não é versionada (está no `.gitignore`); os arquivos de distribuição vão para o GitHub como **Release**. Depois de gerar o build e enviar o commit da versão:
 
 ```bash
-V=0.3.0   # mesma versão do Cargo.toml
+V=0.4.0   # mesma versão do Cargo.toml
 cd dist
 shasum -a 256 prompt3d-$V-setup.exe prompt3d-$V-windows-x64.zip > SHA256SUMS.txt
 gh release create v$V --title "prompt3d $V" --notes "..." \

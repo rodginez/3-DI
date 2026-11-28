@@ -106,3 +106,40 @@ pub fn correction_message(problems: &[String]) -> String {
         list.join("\n")
     )
 }
+
+/// Tamanho máximo da descrição de uma imagem anotada (caracteres).
+pub const MAX_ANNOTATION_CHARS: usize = 4000;
+
+/// Explica à IA as vistas anotadas pelo usuário. `notes`: (número da imagem na mensagem, 1-based; descrição
+/// das marcas gerada pela interface, com coordenadas no sistema da cena).
+pub fn annotation_context(notes: &[(usize, &str)]) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+    let mut text = String::from(
+        "Annotated views: the user drew on screenshots of the current model to show what to change (freehand strokes, circles, arrows and numbered markers, drawn in blue with a white outline). The marks are not geometry. Image numbers count the attached images in order. Positions are in this scene's coordinates (mm), found by projecting each mark onto the model surface; use them to locate the parts and regions the instruction refers to (for example \"part 1\" or \"the circled area\").\n",
+    );
+    for (n, note) in notes {
+        text.push_str(&format!("\nImage {n}:\n{}\n", note.trim()));
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotation_context_empty_is_none() {
+        assert!(annotation_context(&[]).is_none());
+    }
+
+    #[test]
+    fn annotation_context_lists_images_in_order() {
+        let t = annotation_context(&[(2, "- Number 1: surface at (1, 2, 3)"), (3, "  - Circle: x 0..5 ")]).unwrap();
+        let i2 = t.find("Image 2:\n- Number 1: surface at (1, 2, 3)\n").expect("imagem 2");
+        let i3 = t.find("Image 3:\n- Circle: x 0..5\n").expect("imagem 3");
+        assert!(i2 < i3);
+        assert!(t.contains("not geometry"));
+    }
+}
