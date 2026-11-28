@@ -1,0 +1,18 @@
+prompt3d - modelos 3D para impressao a partir de texto e imagens
+
+Como usar
+  1. Abra prompt3d.exe (duplo clique). O navegador abre com a interface.
+  2. Na primeira vez, informe sua chave da API da Anthropic (platform.claude.com > API Keys).
+  3. Descreva o objeto e/ou anexe uma imagem e clique em "Gerar modelo".
+  4. Gire o preview com o mouse; baixe o 3MF e abra no Bambu Studio.
+
+Mantenha a janela preta (console) aberta enquanto usa o app; feche-a para encerrar.
+
+Arquivos
+  Modelos gerados: Documentos\prompt3d
+  Configuracao e chave: %APPDATA%\prompt3d
+
+Linha de comando (opcional)
+  prompt3d.exe generate "cubo de 20 mm com furo de 5 mm"
+  prompt3d.exe generate --image foto.jpg "mesma peca, 40 mm de altura"
+  prompt3d.exe --help

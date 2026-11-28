@@ -1,0 +1,223 @@
+<p align="center"><img src="docs/icone.png" width="96" alt="ícone do prompt3d"></p>
+
+<h1 align="center">prompt3d</h1>
+
+<p align="center">Gere modelos 3D prontos para impressão a partir de texto e imagens, usando IA.<br>
+Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
+
+![Interface do prompt3d com o preview 3D de uma cantoneira gerada a partir de um esboço](docs/interface.jpg)
+
+- **Descreva ou mostre o objeto:** "suporte de parede para fone com 2 furos M4", uma foto, um esboço ou um desenho técnico com cotas.
+- **Preview 3D interativo:** gire, aproxime e veja a peça sobre a mesa da sua impressora, em escala.
+- **Peças válidas para impressão:** a IA descreve a geometria; o app gera a malha, verifica se ela é fechada e se cabe na impressora e, se houver problema, pede a correção à IA automaticamente.
+- **Edição por texto:** "aumente os furos para M5", "deixe a base 10 mm mais larga".
+- **Modelo de IA configurável:** Claude Sonnet 5.5 por padrão; também aceita outros modelos Claude e qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama, LM Studio…).
+
+---
+
+## Sumário
+
+- [Instalação no Windows](#instalação-no-windows)
+- [Instalação no macOS e Linux](#instalação-no-macos-e-linux)
+- [Configurar a chave da API](#configurar-a-chave-da-api)
+- [Como usar](#como-usar)
+- [Configuração](#configuração)
+- [Gerar o instalador do Windows](#gerar-o-instalador-do-windows)
+- [Desenvolvimento](#desenvolvimento)
+
+---
+
+## Instalação no Windows
+
+Requisitos: **Windows 10 ou 11 (64 bits)** e conexão com a internet.
+
+### Com o instalador (recomendado)
+
+1. Baixe `prompt3d-<versão>-setup.exe` na página de [Releases](../../releases) do repositório, ou [gere o instalador](#gerar-o-instalador-do-windows) você mesmo.
+2. Execute o instalador. Ele **não pede permissão de administrador**: instala só para o seu usuário, em `%LOCALAPPDATA%\Programs\prompt3d`.
+3. Se o Windows mostrar **"O Windows protegeu o computador"** (SmartScreen), clique em **Mais informações → Executar assim mesmo**. O aviso aparece porque o instalador ainda não tem assinatura digital.
+4. Escolha se quer um atalho na Área de Trabalho e conclua. O atalho também fica no **Menu Iniciar → prompt3d**.
+5. Abra o **prompt3d**. O navegador abre com a interface e, na primeira vez, pede a [chave da API](#configurar-a-chave-da-api).
+
+> A janela preta (console) que abre junto é o servidor local do app. Mantenha-a aberta enquanto usa o prompt3d; fechá-la encerra o app.
+
+**Onde ficam os arquivos**
+
+| O quê | Onde |
+|---|---|
+| Programa | `%LOCALAPPDATA%\Programs\prompt3d` |
+| Modelos gerados (3MF, STL, cena) | `Documentos\prompt3d` |
+| Configuração e chave da API | `%APPDATA%\prompt3d` |
+
+**Desinstalar:** em *Configurações → Aplicativos → Aplicativos instalados → prompt3d → Desinstalar* (ou pelo atalho "Desinstalar prompt3d" no Menu Iniciar). Os modelos e a configuração são mantidos; apague as pastas acima se quiser removê-los.
+
+### Versão portátil (sem instalar)
+
+Baixe `prompt3d-<versão>-windows-x64.zip`, extraia em qualquer pasta e abra `prompt3d.exe`.
+
+---
+
+## Instalação no macOS e Linux
+
+O app é compilado a partir do código-fonte.
+
+1. Instale o Rust (1.86 ou mais recente): https://rustup.rs
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+2. Clone o repositório e instale:
+   ```bash
+   git clone https://github.com/rodginez/3-DI.git
+   cd 3-DI
+   cargo install --path .
+   ```
+   O executável `prompt3d` vai para `~/.cargo/bin` (que o rustup já coloca no `PATH`).
+3. Abra a interface:
+   ```bash
+   prompt3d
+   ```
+
+Para só compilar, sem instalar: `cargo build --release` (o binário fica em `target/release/prompt3d`).
+
+---
+
+## Configurar a chave da API
+
+O prompt3d usa a API da Anthropic (Claude). Crie uma chave em **[platform.claude.com](https://platform.claude.com) → API Keys** (ela começa com `sk-ant-`). Cada geração é cobrada pela Anthropic conforme o uso; uma peça típica custa poucos centavos de dólar.
+
+Escolha **uma** das formas:
+
+- **Pela interface (mais simples):** abra o app, cole a chave no aviso que aparece e clique em **Salvar**. Para trocar ou remover depois, use *Configurações do modelo de IA → Chave da API*.
+  A chave fica só no seu computador (`credentials.toml` na pasta de configuração) e nunca é enviada à página.
+- **Por variável de ambiente** (tem prioridade sobre a chave salva):
+  - macOS/Linux: adicione ao `~/.zshrc` ou `~/.bashrc`:
+    ```bash
+    export ANTHROPIC_API_KEY="sk-ant-..."
+    ```
+  - Windows (PowerShell):
+    ```powershell
+    setx ANTHROPIC_API_KEY "sk-ant-..."
+    ```
+    Depois feche e abra o app de novo.
+
+> Nunca compartilhe a chave nem a coloque em arquivos do projeto. Se ela vazar, revogue-a no Console e crie outra.
+
+---
+
+## Como usar
+
+### Interface gráfica
+
+Abra o app (atalho no Windows, ou `prompt3d` no terminal). Ele abre no navegador, em `http://127.0.0.1:7878`.
+
+1. **Gerar:** descreva o objeto, com medidas se tiver, e/ou **anexe imagens** (botão *Anexar imagem*, arrastar e soltar, ou colar com Ctrl/⌘+V; até 4). Clique em **Gerar modelo**.
+2. **Visualizar:** arraste para girar, use a rolagem para aproximar e o botão direito para mover. Os botões *Iso / Frente / Lado / Topo / Enquadrar / Mesa / Girar / Arestas / Aramado* ajudam na inspeção.
+3. **Ajustar:** na aba **Editar modelo**, peça mudanças ("furos de 5 mm", "cantos chanfrados").
+4. **Imprimir:** clique em **Baixar 3MF** (ou STL) e abra no Bambu Studio. Os arquivos também são salvos automaticamente em `Documentos/prompt3d`.
+
+Dicas para bons resultados:
+- Dê as medidas principais e o uso da peça ("para parafuso M4", "encaixe em tubo de 25 mm").
+- Em esboços e desenhos técnicos, escreva as cotas na imagem; o texto prevalece sobre a imagem.
+- O app modela peças funcionais (suportes, caixas, ganchos, adaptadores, puxadores, vasos). Formas orgânicas, como personagens e rostos, ficam simplificadas.
+
+### Linha de comando
+
+```bash
+# gerar a partir de texto
+prompt3d generate "cubo de 20 mm com furo passante de 5 mm"
+
+# gerar a partir de imagem (com ou sem texto)
+prompt3d generate --image esboco.png "30 mm de largura"
+
+# alterar um modelo gerado (cada geração salva um .scene.json)
+prompt3d edit cubo_com_furo.scene.json "aumente o furo para 8 mm"
+
+# converter uma cena em 3MF/STL sem usar IA
+prompt3d render examples/vaso.json -f stl
+
+# outras opções
+prompt3d generate "..." --model claude-opus-5-5 --printer a1mini -o peca.3mf
+prompt3d --help
+```
+
+---
+
+## Configuração
+
+Crie o arquivo de configuração com os valores padrão e edite-o:
+
+```bash
+prompt3d config init   # cria o arquivo
+prompt3d config show   # mostra a configuração em uso (chave mascarada)
+```
+
+Local do arquivo: `%APPDATA%\prompt3d\config.toml` (Windows) ou `~/.config/prompt3d/config.toml` (macOS/Linux). Um `prompt3d.toml` na pasta atual tem prioridade.
+
+```toml
+[ai]
+provider = "anthropic"          # "anthropic" ou "openai" (qualquer API compatível)
+model    = "claude-sonnet-5-5"  # ex.: claude-opus-5-5, claude-haiku-5-5
+# effort = "high"               # low | medium | high | xhigh | max
+attempts = 3                    # tentativas de geração + correção automática
+
+[output]
+printer  = "x1c"                # x1c, x1e, p1s, p1p, p2s, a1, a1mini, h2d
+segments = 64                   # suavidade das curvas
+
+[printers.minha]                # impressora personalizada (mm)
+size = [220, 220, 250]
+```
+
+**Usar outro provedor**, por exemplo um modelo local no Ollama:
+
+```toml
+[ai]
+provider = "openai"
+model    = "qwen2.5-coder:32b"
+base_url = "http://localhost:11434/v1"
+```
+
+Também é possível escolher provedor, modelo, impressora e resolução direto na interface, em *Configurações do modelo de IA e da impressão*.
+
+---
+
+## Gerar o instalador do Windows
+
+Funciona em macOS, Linux ou Windows (WSL); só precisa de **Docker**:
+
+```bash
+./packaging/windows/build.sh
+```
+
+O script compila o `prompt3d.exe` de forma cruzada (Rust + MinGW-w64) dentro de um contêiner e cria, com NSIS:
+
+- `dist/prompt3d-<versão>-setup.exe`: instalador
+- `dist/prompt3d-<versão>-windows-x64.zip`: versão portátil
+
+A versão vem do campo `version` do `Cargo.toml`. A primeira execução baixa a imagem do Rust (~1,5 GB); as seguintes levam cerca de 1 minuto.
+
+---
+
+## Desenvolvimento
+
+```bash
+cargo test             # testes unitários (geometria, validação, exportação, clientes de IA)
+cargo run -- ui        # interface em modo de desenvolvimento
+cargo run -- schema    # JSON Schema da linguagem de cena
+```
+
+Como funciona: a IA **não gera triângulos**. Ela descreve a peça numa linguagem de cena em JSON (primitivas, transformações e operações booleanas, no estilo OpenSCAD). O app converte essa descrição em malha com um motor CSG próprio, valida o resultado e exporta 3MF/STL. Exemplos de cena ficam em [`examples/`](examples).
+
+A especificação completa (arquitetura, linguagem de cena, API local, segurança e empacotamento) está em [`specs.md`](specs.md).
+
+```
+src/
+  main.rs        linha de comando
+  ui.rs, ui/     interface gráfica (servidor local + página com three.js)
+  pipeline.rs    geração com autocorreção
+  llm/           clientes Anthropic e compatível com OpenAI
+  scene.rs       linguagem de cena: schema, validação, avaliação
+  geometry/      CSG, primitivas, malha
+  export/        3MF e STL
+packaging/windows/   instalador (Docker, NSIS, ícone)
+```

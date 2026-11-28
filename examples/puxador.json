@@ -1,0 +1,14 @@
+{
+  "name": "puxador",
+  "description": "Puxador de gaveta torneado com furo para parafuso M4",
+  "root": "puxador",
+  "nodes": [
+    { "id": "corpo", "op": "revolve", "dims": [],
+      "points": [[0, 0], [9, 0], [9, 3], [6, 8], [6, 14], [14, 20], [15, 24], [12, 28], [0, 28]],
+      "children": [], "center": false, "translate": [0, 0, 0], "rotate": [0, 0, 0], "scale": [1, 1, 1] },
+    { "id": "furo_m4", "op": "cylinder", "dims": [1.75, 1.75, 16], "points": [], "children": [], "center": false,
+      "translate": [0, 0, -1], "rotate": [0, 0, 0], "scale": [1, 1, 1] },
+    { "id": "puxador", "op": "difference", "dims": [], "points": [], "children": ["corpo", "furo_m4"], "center": false,
+      "translate": [0, 0, 0], "rotate": [0, 0, 0], "scale": [1, 1, 1] }
+  ]
+}

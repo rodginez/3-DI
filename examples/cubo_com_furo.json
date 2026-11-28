@@ -1,0 +1,13 @@
+{
+  "name": "cubo_com_furo",
+  "description": "Cubo de 20 mm com furo passante de 5 mm",
+  "root": "peca",
+  "nodes": [
+    { "id": "cubo", "op": "box", "dims": [20, 20, 20], "points": [], "children": [], "center": true,
+      "translate": [0, 0, 0], "rotate": [0, 0, 0], "scale": [1, 1, 1] },
+    { "id": "furo", "op": "cylinder", "dims": [2.5, 2.5, 22], "points": [], "children": [], "center": true,
+      "translate": [0, 0, 0], "rotate": [0, 0, 0], "scale": [1, 1, 1] },
+    { "id": "peca", "op": "difference", "dims": [], "points": [], "children": ["cubo", "furo"], "center": false,
+      "translate": [0, 0, 0], "rotate": [0, 0, 0], "scale": [1, 1, 1] }
+  ]
+}

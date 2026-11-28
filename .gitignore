@@ -1,0 +1,8 @@
+target/
+*.3mf
+*.stl
+*.scene.json
+!examples/*.json
+dist/
+saida/
+packaging/windows/icon-256.png
