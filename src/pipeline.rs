@@ -4,15 +4,28 @@ use crate::geometry::mesh::{Mesh, MeshReport};
 use crate::geometry::Vec3;
 use crate::llm::{extract_json, AiError, CompletionRequest, Message, ModelProvider, Role};
 use crate::prompt;
-use crate::scene::{self, Scene};
+use crate::scene::{self, MeshLib, Scene};
+use anyhow::{anyhow, bail, Context};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 pub struct BuildOptions {
     pub segments: usize,
     pub printer: [f64; 3],
     pub center: bool,
+    /// Malhas importadas usadas pelos nós "mesh".
+    pub meshes: MeshLib,
+    /// Modelo maior que a mesa vira aviso em vez de erro (importação).
+    pub allow_oversize: bool,
+}
+
+impl BuildOptions {
+    pub fn new(segments: usize, printer: [f64; 3], center: bool) -> Self {
+        BuildOptions { segments, printer, center, meshes: MeshLib::new(), allow_oversize: false }
+    }
 }
 
 pub struct Built {
@@ -40,7 +53,7 @@ pub fn build(scene: &Scene, opts: &BuildOptions) -> Result<Built, Vec<String>> {
         return Err(validation.errors);
     }
     let warnings = validation.warnings;
-    let solid = scene.evaluate(opts.segments).map_err(|e| vec![e])?;
+    let solid = scene.evaluate(opts.segments, &opts.meshes).map_err(|e| vec![e])?;
     if solid.is_empty() {
         return Err(vec![format!(
             "the root node '{}' evaluates to an empty solid (cutters remove everything, or intersection children do not overlap)",
@@ -79,10 +92,17 @@ pub fn place_and_check(mut mesh: Mesh, opts: &BuildOptions, mut warnings: Vec<St
         ));
     }
     if s.x > p[0] + 1e-6 || s.y > p[1] + 1e-6 || s.z > p[2] + 1e-6 {
+        if opts.allow_oversize {
+            warnings.push(format!(
+                "o modelo mede {:.1} × {:.1} × {:.1} mm e não cabe na mesa ({} × {} × {} mm); peça para reduzi-lo",
+                s.x, s.y, s.z, p[0], p[1], p[2]
+            ));
+        } else {
         errors.push(format!(
             "the model measures {:.1} x {:.1} x {:.1} mm and does not fit the build volume {} x {} x {} mm; scale it down or rearrange parts",
             s.x, s.y, s.z, p[0], p[1], p[2]
         ));
+        }
     }
     if !errors.is_empty() {
         return Err(errors);
@@ -146,6 +166,126 @@ pub fn build_from_image(
     }
 }
 
+// ---------------------------------------------------------------- modelos importados
+
+/// Onde procurar os arquivos de `Scene::sources`.
+#[derive(Clone, Copy)]
+pub enum SourceBase<'a> {
+    /// Linha de comando: caminhos absolutos ou relativos a este diretório.
+    Dir(&'a Path),
+    /// Interface: apenas nomes de arquivo dentro deste diretório.
+    Restricted(&'a Path),
+}
+
+fn resolve_source(src: &str, base: SourceBase) -> anyhow::Result<PathBuf> {
+    match base {
+        SourceBase::Dir(dir) => {
+            let p = Path::new(src);
+            Ok(if p.is_absolute() { p.to_path_buf() } else { dir.join(p) })
+        }
+        SourceBase::Restricted(dir) => {
+            let p = Path::new(src);
+            let simple = p.components().count() == 1 && matches!(p.components().next(), Some(Component::Normal(_)));
+            if !simple || src.starts_with('.') {
+                bail!("origem de malha inválida: {src:?}");
+            }
+            Ok(dir.join(p))
+        }
+    }
+}
+
+/// Centraliza a malha em X/Y na origem e apoia a base em z = 0.
+pub fn normalize(mesh: &mut Mesh) {
+    let b = mesh.bounds();
+    let c = b.center();
+    mesh.translate(Vec3::new(-c.x, -c.y, -b.min.z));
+}
+
+/// Carrega as malhas usadas pela cena (normalizadas) para `opts.meshes`.
+pub fn load_sources(scene: &Scene, base: SourceBase, opts: &mut BuildOptions) -> anyhow::Result<()> {
+    for (name, src) in &scene.sources {
+        if opts.meshes.contains_key(name) {
+            continue;
+        }
+        let path = resolve_source(src, base)?;
+        let imported = crate::import::load_path(&path).with_context(|| format!("carregando a malha '{name}'"))?;
+        let mut mesh = imported.mesh;
+        normalize(&mut mesh);
+        opts.meshes.insert(name.clone(), mesh.to_solid());
+    }
+    Ok(())
+}
+
+/// Modelo importado pronto para visualizar/editar.
+pub struct ImportBuild {
+    pub scene: Scene,
+    pub built: Built,
+}
+
+/// Lê um STL/3MF e monta a cena inicial (um nó "mesh"). `source` é o valor gravado
+/// em `Scene::sources` (caminho do arquivo, ou nome dentro da pasta de importados).
+pub fn build_import(path: &Path, display_name: &str, source: &str, opts: &mut BuildOptions) -> anyhow::Result<ImportBuild> {
+    let imported = crate::import::load_path(path)?;
+    let mut mesh = imported.mesh;
+    normalize(&mut mesh);
+    let r = mesh.report();
+    let stem = display_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(display_name);
+    let description = format!(
+        "Importado de \"{display_name}\": {:.1} × {:.1} × {:.1} mm, {} triângulos{}.",
+        r.size.x,
+        r.size.y,
+        r.size.z,
+        r.triangles,
+        if imported.objects > 1 { format!(", {} objetos", imported.objects) } else { String::new() }
+    );
+    let scene = Scene::from_import(&crate::output::sanitize(stem), &description, source);
+    let mut warnings = imported.warnings;
+    if r.open_edges > 0 {
+        warnings.push(format!(
+            "a malha original não é fechada ({} arestas abertas); edições com furos/cortes podem falhar ou sair imperfeitas",
+            r.open_edges
+        ));
+    }
+    if r.triangles > 150_000 {
+        warnings.push(format!("modelo com {} triângulos: edições podem demorar alguns minutos", r.triangles));
+    }
+    opts.meshes.insert("original".into(), mesh.to_solid());
+    let saved = opts.allow_oversize;
+    opts.allow_oversize = true;
+    let result = build(&scene, opts);
+    opts.allow_oversize = saved;
+    let mut built = result.map_err(|e| anyhow!("não foi possível montar o modelo importado: {}", e.join("; ")))?;
+    warnings.append(&mut built.warnings);
+    built.warnings = warnings;
+    Ok(ImportBuild { scene, built })
+}
+
+/// Contexto para a IA editar cenas com malhas importadas: descrição textual (medidas)
+/// e uma imagem com vistas do modelo atual.
+pub fn mesh_context(scene: &Scene, opts: &BuildOptions) -> anyhow::Result<(String, crate::llm::ImageInput)> {
+    let mut text = String::from("Imported meshes available to the \"mesh\" op (as placed by a mesh node without transforms):\n");
+    for name in scene.sources.keys() {
+        let solid = opts.meshes.get(name).ok_or_else(|| anyhow!("malha '{name}' não carregada"))?;
+        let b = solid.bounds();
+        let s = b.size();
+        text.push_str(&format!(
+            "- \"{name}\": {:.1} x {:.1} x {:.1} mm; spans x {:.1}..{:.1}, y {:.1}..{:.1}, z {:.1}..{:.1}\n",
+            s.x, s.y, s.z, b.min.x, b.max.x, b.min.y, b.max.y, b.min.z, b.max.z
+        ));
+    }
+    let solid = scene.evaluate(opts.segments, &opts.meshes).map_err(|e| anyhow!(e))?;
+    let mesh = Mesh::from_solid(&solid);
+    let b = mesh.bounds();
+    text.push_str(&format!(
+        "The current model (whole scene, before the program places it on the bed) spans x {:.1}..{:.1}, y {:.1}..{:.1}, z {:.1}..{:.1} mm.\n",
+        b.min.x, b.max.x, b.min.y, b.max.y, b.min.z, b.max.z
+    ));
+    let (png, step) = crate::render::views_png(&mesh)?;
+    text.push_str(&crate::render::legend(step));
+    let image = crate::llm::ImageInput::from_bytes(&png, "vistas do modelo")?;
+    Ok((text, image))
+}
+
 pub struct AiRun<'a> {
     pub provider: &'a dyn ModelProvider,
     pub system: String,
@@ -158,6 +298,8 @@ pub struct AiRun<'a> {
     pub log: &'a dyn Fn(&str),
     /// Recebe (caracteres gerados, segundos decorridos) durante o streaming.
     pub progress: &'a dyn Fn(usize, f64),
+    /// Malhas importadas da cena em edição (preservadas na cena resultante).
+    pub sources: BTreeMap<String, String>,
 }
 
 /// Log e progresso padrão para a linha de comando (stderr).
@@ -172,7 +314,7 @@ pub fn stderr_progress(chars: usize, secs: f64) {
 
 /// Executa o laço IA → cena → malha, devolvendo os erros à IA até `attempts` vezes.
 pub fn generate(run: &AiRun, opts: &BuildOptions) -> anyhow::Result<(Scene, Built)> {
-    let schema = scene::json_schema();
+    let schema = scene::json_schema(!run.sources.is_empty());
     let mut messages = vec![Message { role: Role::User, content: run.first_message.clone(), images: run.images.clone() }];
     if !run.images.is_empty() {
         (run.log)(&format!("  {} imagem(ns) de referência anexada(s)", run.images.len()));
@@ -204,18 +346,21 @@ pub fn generate(run: &AiRun, opts: &BuildOptions) -> anyhow::Result<(Scene, Buil
 
         let problems = match serde_json::from_str::<Scene>(extract_json(&completion.text)) {
             Err(e) => vec![format!("the reply is not a valid scene JSON object: {e}")],
-            Ok(scene) => match build(&scene, opts) {
-                Ok(built) => {
-                    if attempt > 1 {
-                        (run.log)(&format!("  ✓ cena corrigida na tentativa {attempt}"));
+            Ok(mut scene) => {
+                scene.sources = run.sources.clone();
+                match build(&scene, opts) {
+                    Ok(built) => {
+                        if attempt > 1 {
+                            (run.log)(&format!("  ✓ cena corrigida na tentativa {attempt}"));
+                        }
+                        if attempt > 1 || run.verbose {
+                            (run.log)(&format!("  tokens totais: {total_in} entrada, {total_out} saída"));
+                        }
+                        return Ok((scene, built));
                     }
-                    if attempt > 1 || run.verbose {
-                        (run.log)(&format!("  tokens totais: {total_in} entrada, {total_out} saída"));
-                    }
-                    return Ok((scene, built));
+                    Err(p) => p,
                 }
-                Err(p) => p,
-            },
+            }
         };
         (run.log)("  ✗ cena inválida:");
         for p in &problems {

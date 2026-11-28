@@ -4,10 +4,12 @@ mod config;
 mod export;
 mod geometry;
 mod imaging;
+mod import;
 mod llm;
 mod output;
 mod pipeline;
 mod prompt;
+mod render;
 mod scene;
 mod ui;
 
@@ -45,9 +47,9 @@ enum Command {
         #[command(flatten)]
         out: OutArgs,
     },
-    /// Altera uma cena existente (.scene.json) com uma instrução em texto
+    /// Altera um modelo com uma instrução em texto: cena (.scene.json) ou arquivo STL/3MF
     Edit {
-        /// Cena gerada anteriormente
+        /// Cena gerada anteriormente (.scene.json) ou modelo existente (.stl, .3mf)
         scene: PathBuf,
         /// O que mudar (ex.: "aumente os furos para M5 e arredonde a base")
         instruction: String,
@@ -59,8 +61,9 @@ enum Command {
         #[command(flatten)]
         out: OutArgs,
     },
-    /// Converte uma cena (.scene.json) em 3MF/STL, sem usar IA
+    /// Converte uma cena (.scene.json) ou um STL/3MF em 3MF/STL, sem usar IA
     Render {
+        /// Cena (.scene.json) ou modelo (.stl, .3mf)
         scene: PathBuf,
         #[command(flatten)]
         out: OutArgs,
@@ -98,6 +101,16 @@ enum Command {
         resolution: Option<f64>,
         #[command(flatten)]
         out: OutArgs,
+    },
+    /// Mostra medidas e informações de um modelo (.stl, .3mf ou .scene.json)
+    Info {
+        file: PathBuf,
+        /// Salva uma imagem PNG com vistas do modelo (as mesmas enviadas à IA ao editar)
+        #[arg(long, value_name = "PNG")]
+        views: Option<PathBuf>,
+        /// Perfil de impressora para checar se o modelo cabe na mesa
+        #[arg(long)]
+        printer: Option<String>,
     },
     /// Gerencia a configuração
     Config {
@@ -247,23 +260,77 @@ fn run(cli: Cli) -> Result<()> {
                 (None, true) => bail!("informe a descrição do objeto e/ou uma imagem com --image"),
             };
             let description = text.unwrap_or("modelo a partir de imagem").to_string();
-            ai_command(&cfg, ai, out, first, images, &description)
+            ai_command(&cfg, ai, out, first, images, &description, build_options(&cfg), Default::default())
         }
         Command::Edit { scene, instruction, images, ai, out } => {
             let cfg = config::load(&overrides(&cli.config, Some(ai), Some(out)))?;
-            let current = load_scene(scene)?;
-            let json = serde_json::to_string_pretty(&current)?;
-            let images = load_images(images)?;
-            ai_command(&cfg, ai, out, prompt::edit_message(&json, instruction), images, instruction)
+            let mut opts = build_options(&cfg);
+            let current = open_model(scene, &mut opts)?.0;
+            let mut images = load_images(images)?;
+            let context = if current.uses_meshes() {
+                if images.len() >= llm::MAX_IMAGES {
+                    bail!("ao editar um modelo importado, anexe no máximo {} imagens", llm::MAX_IMAGES - 1);
+                }
+                eprintln!("→ renderizando vistas do modelo atual para a IA");
+                let (text, views) = pipeline::mesh_context(&current, &opts)?;
+                images.insert(0, views);
+                Some(text)
+            } else {
+                None
+            };
+            let json = serde_json::to_string_pretty(&current.for_ai())?;
+            let first = prompt::edit_message(&json, instruction, context.as_deref());
+            ai_command(&cfg, ai, out, first, images, instruction, opts, current.sources.clone())
         }
         Command::Render { scene, out } => {
             let cfg = config::load(&overrides(&cli.config, None, Some(out)))?;
-            let s = load_scene(scene)?;
-            let built = pipeline::build(&s, &build_options(&cfg)).map_err(|errs| {
-                anyhow::Error::new(pipeline::SceneError(format!("cena inválida:\n  - {}", errs.join("\n  - "))))
-            })?;
+            let mut opts = build_options(&cfg);
+            let (s, imported) = open_model(scene, &mut opts)?;
+            let built = match imported {
+                Some(b) => b,
+                None => pipeline::build(&s, &opts).map_err(|errs| {
+                    anyhow::Error::new(pipeline::SceneError(format!("cena inválida:\n  - {}", errs.join("\n  - "))))
+                })?,
+            };
             let description = if s.description.is_empty() { s.name.clone() } else { s.description.clone() };
             finish(&cfg, out, &s.name, Some(&s), &built, &description, false)
+        }
+        Command::Info { file, views, printer } => {
+            let ov = Overrides { config_path: cli.config.clone(), printer: printer.clone(), ..Default::default() };
+            let cfg = config::load(&ov)?;
+            let mut opts = build_options(&cfg);
+            opts.allow_oversize = true;
+            let (s, imported) = open_model(file, &mut opts)?;
+            let built = match imported {
+                Some(b) => b,
+                None => pipeline::build(&s, &opts).map_err(|errs| anyhow::anyhow!("cena inválida:\n  - {}", errs.join("\n  - ")))?,
+            };
+            let r = &built.report;
+            println!("{}", file.display());
+            if !s.description.is_empty() {
+                println!("  {}", s.description);
+            }
+            println!("  dimensões:   {:.2} × {:.2} × {:.2} mm (X × Y × Z)", r.size.x, r.size.y, r.size.z);
+            println!("  volume:      {:.2} cm³", r.volume / 1000.0);
+            println!("  triângulos:  {} ({} vértices)", r.triangles, r.vertices);
+            println!(
+                "  malha:       {}",
+                if r.open_edges == 0 { "fechada (watertight)".to_string() } else { format!("{} arestas abertas", r.open_edges) }
+            );
+            let p = cfg.output.printer;
+            let fits = r.size.x <= p[0] && r.size.y <= p[1] && r.size.z <= p[2];
+            println!("  impressora:  {} ({} × {} × {} mm) — {}", cfg.output.printer_name, p[0], p[1], p[2], if fits { "cabe na mesa" } else { "NÃO cabe na mesa" });
+            for w in built.warnings.iter().filter(|w| !w.contains("não cabe na mesa")) {
+                println!("  ⚠ {w}");
+            }
+            if let Some(png_path) = views {
+                let mut mesh = built.mesh.clone();
+                pipeline::normalize(&mut mesh);
+                let (png, _) = render::views_png(&mesh)?;
+                std::fs::write(png_path, png).with_context(|| format!("gravando {}", png_path.display()))?;
+                println!("  vistas salvas em {}", png_path.display());
+            }
+            Ok(())
         }
         Command::FromImage { image, mode, size, thickness, threshold, invert, min, max, border, resolution, out } => {
             let cfg = config::load(&overrides(&cli.config, None, Some(out)))?;
@@ -303,14 +370,30 @@ fn run(cli: Cli) -> Result<()> {
             ui::serve(cli.config.clone(), *port, dir, !no_open)
         }
         Command::Schema => {
-            println!("{}", serde_json::to_string_pretty(&scene::json_schema())?);
+            println!("{}", serde_json::to_string_pretty(&scene::json_schema(false))?);
             Ok(())
         }
     }
 }
 
 fn build_options(cfg: &Config) -> BuildOptions {
-    BuildOptions { segments: cfg.output.segments, printer: cfg.output.printer, center: cfg.output.center }
+    BuildOptions::new(cfg.output.segments, cfg.output.printer, cfg.output.center)
+}
+
+/// Abre uma cena (.scene.json, carregando as malhas que ela usa) ou um STL/3MF
+/// (criando a cena inicial). No segundo caso devolve também o modelo já montado.
+fn open_model(path: &Path, opts: &mut BuildOptions) -> Result<(Scene, Option<Built>)> {
+    if import::is_model_file(path) {
+        let abs = std::path::absolute(path)?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo");
+        let source = abs.to_str().context("caminho do arquivo não é UTF-8")?;
+        let ib = pipeline::build_import(&abs, name, source, opts)?;
+        return Ok((ib.scene, Some(ib.built)));
+    }
+    let s = load_scene(path)?;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    pipeline::load_sources(&s, pipeline::SourceBase::Dir(dir), opts)?;
+    Ok((s, None))
 }
 
 fn load_scene(path: &Path) -> Result<Scene> {
@@ -325,6 +408,7 @@ fn load_images(paths: &[PathBuf]) -> Result<Vec<llm::ImageInput>> {
     paths.iter().map(|p| llm::ImageInput::from_path(p)).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ai_command(
     cfg: &Config,
     ai: &AiArgs,
@@ -332,11 +416,13 @@ fn ai_command(
     first_message: String,
     images: Vec<llm::ImageInput>,
     description: &str,
+    opts: BuildOptions,
+    sources: std::collections::BTreeMap<String, String>,
 ) -> Result<()> {
     let provider = llm::build_provider(&cfg.ai)?;
     let run = AiRun {
         provider: provider.as_ref(),
-        system: prompt::system_prompt(&cfg.output.printer_name, cfg.output.printer),
+        system: prompt::system_prompt(&cfg.output.printer_name, cfg.output.printer, !sources.is_empty()),
         first_message,
         images,
         attempts: cfg.ai.attempts,
@@ -346,8 +432,9 @@ fn ai_command(
             pipeline::stderr_log(l)
         },
         progress: &pipeline::stderr_progress,
+        sources,
     };
-    let (scene, built) = pipeline::generate(&run, &build_options(cfg))?;
+    let (scene, built) = pipeline::generate(&run, &opts)?;
     finish(cfg, out, &scene.name, Some(&scene), &built, description, true)
 }
 

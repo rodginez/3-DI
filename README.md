@@ -12,6 +12,7 @@ Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
 - **Preview 3D interativo:** gire, aproxime e veja a peça sobre a mesa da sua impressora, em escala.
 - **Peças válidas para impressão:** a IA descreve a geometria; o app gera a malha, verifica se ela é fechada e se cabe na impressora e, se houver problema, pede a correção à IA automaticamente.
 - **Edição por texto:** "aumente os furos para M5", "deixe a base 10 mm mais larga".
+- **Abra e edite STL e 3MF existentes:** abra um arquivo (inclusive projetos do Bambu Studio), veja medidas e volume, e altere com prompts: "faça um furo de 5 mm no centro", "adicione uma aba com furo para parafuso", "corte 2 mm da base".
 - **Modelo de IA configurável:** Claude Sonnet 5.5 por padrão; também aceita outros modelos Claude e qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama, LM Studio…).
 
 ---
@@ -23,6 +24,7 @@ Exporta <b>3MF</b> e <b>STL</b>, que abrem direto no <b>Bambu Studio</b>.</p>
 - [Configurar a chave da API](#configurar-a-chave-da-api)
 - [Como usar](#como-usar)
 - [Modelos a partir de imagens](#modelos-a-partir-de-imagens)
+- [Abrir e editar STL e 3MF](#abrir-e-editar-stl-e-3mf)
 - [Configuração](#configuração)
 - [Gerar o instalador do Windows](#gerar-o-instalador-do-windows)
 - [Desenvolvimento](#desenvolvimento)
@@ -115,7 +117,8 @@ Abra o app (atalho no Windows, ou `prompt3d` no terminal). Ele abre no navegador
 1. **Gerar:** descreva o objeto, com medidas se tiver, e/ou **anexe imagens** (botão *Anexar imagem*, arrastar e soltar, ou colar com Ctrl/⌘+V; até 4). Clique em **Gerar modelo**.
 2. **Visualizar:** arraste para girar, use a rolagem para aproximar e o botão direito para mover. Os botões *Iso / Frente / Lado / Topo / Enquadrar / Mesa / Girar / Arestas / Aramado* ajudam na inspeção.
 3. **Ajustar:** na aba **Editar modelo**, peça mudanças ("furos de 5 mm", "cantos chanfrados").
-4. **Imprimir:** clique em **Baixar 3MF** (ou STL) e abra no Bambu Studio. Os arquivos também são salvos automaticamente em `Documentos/prompt3d`.
+4. **Abrir um modelo existente:** clique em **Abrir STL / 3MF** (ou arraste o arquivo para a barra lateral) e depois peça as mudanças na aba **Editar modelo**. Veja [Abrir e editar STL e 3MF](#abrir-e-editar-stl-e-3mf).
+5. **Imprimir:** clique em **Baixar 3MF** (ou STL) e abra no Bambu Studio. Os arquivos também são salvos automaticamente em `Documentos/prompt3d`.
 
 Dicas para bons resultados:
 - Dê as medidas principais e o uso da peça ("para parafuso M4", "encaixe em tubo de 25 mm").
@@ -134,12 +137,17 @@ prompt3d generate --image esboco.png "30 mm de largura"
 # alterar um modelo gerado (cada geração salva um .scene.json)
 prompt3d edit cubo_com_furo.scene.json "aumente o furo para 8 mm"
 
+# abrir e editar um STL/3MF existente
+prompt3d info suporte.stl
+prompt3d edit suporte.stl "faça um furo passante de 6 mm no centro da base"
+
 # modelos direto da imagem, sem IA (veja a seção abaixo)
 prompt3d from-image logo.png --size 50 --thickness 3
 prompt3d from-image foto.jpg -m litofania --size 100
 
-# converter uma cena em 3MF/STL sem usar IA
+# converter uma cena ou um STL/3MF em 3MF/STL sem usar IA
 prompt3d render examples/vaso.json -f stl
+prompt3d render peca.stl -o peca.3mf
 
 # outras opções
 prompt3d generate "..." --model claude-opus-5-5 --printer a1mini -o peca.3mf
@@ -177,6 +185,41 @@ prompt3d from-image logo.png                                   # silhueta, 60 mm
 prompt3d from-image logo.png --size 40 --thickness 2.4 --invert
 prompt3d from-image foto.jpg -m litofania --size 120 --border 4
 prompt3d from-image foto.jpg -m relevo --min 1.5 --max 4 --border 0
+```
+
+---
+
+## Abrir e editar STL e 3MF
+
+Na interface, clique em **Abrir STL / 3MF** ou arraste o arquivo para a barra lateral. O app:
+
+1. **Lê o arquivo:** STL binário ou texto, e 3MF, inclusive projetos do Bambu Studio com vários objetos. Os objetos são combinados num só modelo.
+2. **Mostra o modelo** no preview, com dimensões, volume, número de triângulos e avisos (malha aberta, normais invertidas, modelo que não cabe na mesa).
+3. **Abre a aba Editar modelo** para você pedir mudanças em texto:
+   - "faça um furo passante de 5 mm no centro"
+   - "adicione uma aba de 20 × 10 × 3 mm com furo para parafuso M4 na lateral"
+   - "corte 2 mm da base para ela ficar plana"
+   - "reduza para 80% e espelhe"
+   - "divida ao meio na altura e deixe só a parte de baixo"
+
+**Como funciona a edição:** o modelo importado entra na cena como uma peça pronta. A IA não altera os triângulos originais: ela combina o modelo com formas novas, somando material, abrindo furos e rasgos, cortando, escalando, girando ou espelhando. Para entender a forma, a IA recebe as medidas do modelo e uma imagem com quatro vistas (isométrica, frente, lateral e topo), com grade em milímetros. Cada edição gera um novo modelo no histórico, e dá para encadear várias edições.
+
+Limitações:
+- **Cores, materiais e configurações de impressão** de um projeto 3MF não são importados, só a geometria.
+- **Malhas abertas ou com defeitos** podem gerar furos e cortes imperfeitos. O app avisa quando a malha original não é fechada.
+- **Modelos muito detalhados**, com centenas de milhares de triângulos, abrem normalmente, mas as edições demoram mais.
+- **STL não tem unidade.** O app assume milímetros. Se a peça aparecer minúscula, provavelmente o arquivo está em polegadas: peça "escale 25,4×".
+
+Os arquivos enviados ficam em `Documentos/prompt3d/importados`, porque as cenas editadas apontam para eles.
+
+Na linha de comando:
+
+```bash
+prompt3d info projeto.3mf                     # dimensões, volume, malha fechada?, cabe na mesa?
+prompt3d info peca.stl --views vistas.png     # salva as vistas que a IA recebe
+prompt3d edit peca.stl "adicione 4 furos M3 nos cantos" -o peca_furada.3mf
+prompt3d edit peca_furada.scene.json "aumente os furos para M4"   # continua editando
+prompt3d render peca.stl -o peca.3mf          # converte STL em 3MF
 ```
 
 ---

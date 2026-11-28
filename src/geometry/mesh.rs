@@ -1,6 +1,6 @@
 //! Malha triangular indexada: solda de vértices, correção de T-junctions, métricas.
 
-use super::csg::Solid;
+use super::csg::{Polygon, Solid};
 use super::{Aabb, Vec3};
 use std::collections::HashMap;
 
@@ -42,7 +42,72 @@ impl Mesh {
             }
         }
         mesh.fix_t_junctions();
+        mesh.remove_opposite_pairs();
         mesh
+    }
+
+    /// Remove pares de triângulos com os mesmos vértices e orientações opostas
+    /// ("aletas" de espessura zero que surgem em tangências nas booleanas).
+    pub fn remove_opposite_pairs(&mut self) {
+        // Chave: vértices em ordem canônica; valor: índices com orientação positiva/negativa.
+        let mut groups: HashMap<[u32; 3], (Vec<usize>, Vec<usize>)> = HashMap::new();
+        for (i, t) in self.triangles.iter().enumerate() {
+            let m = t.iter().enumerate().min_by_key(|(_, v)| **v).map(|(k, _)| k).unwrap_or(0);
+            let r = [t[m], t[(m + 1) % 3], t[(m + 2) % 3]];
+            let (key, positive) = if r[1] < r[2] { ([r[0], r[1], r[2]], true) } else { ([r[0], r[2], r[1]], false) };
+            let g = groups.entry(key).or_default();
+            if positive { g.0.push(i) } else { g.1.push(i) }
+        }
+        let mut remove = vec![false; self.triangles.len()];
+        for (pos, neg) in groups.values() {
+            for (a, b) in pos.iter().zip(neg) {
+                remove[*a] = true;
+                remove[*b] = true;
+            }
+        }
+        if remove.iter().any(|r| *r) {
+            let mut k = 0;
+            self.triangles.retain(|_| {
+                k += 1;
+                !remove[k - 1]
+            });
+        }
+    }
+
+    /// Malha a partir de triângulos soltos (STL/3MF), soldando vértices coincidentes.
+    /// Não corrige T-junctions: arquivos importados já vêm (em geral) bem formados.
+    pub fn from_triangle_soup(tris: impl IntoIterator<Item = [Vec3; 3]>) -> Mesh {
+        let mut mesh = Mesh::default();
+        let mut index: HashMap<(i64, i64, i64), u32> = HashMap::new();
+        for tri in tris {
+            let mut ids = [0u32; 3];
+            for (k, v) in tri.iter().enumerate() {
+                let key = ((v.x / WELD).round() as i64, (v.y / WELD).round() as i64, (v.z / WELD).round() as i64);
+                ids[k] = *index.entry(key).or_insert_with(|| {
+                    mesh.vertices.push(*v);
+                    (mesh.vertices.len() - 1) as u32
+                });
+            }
+            mesh.push_triangle(ids);
+        }
+        mesh
+    }
+
+    /// Converte em sólido para as operações booleanas (um polígono por triângulo).
+    pub fn to_solid(&self) -> Solid {
+        Solid::from_polygons(
+            self.triangles
+                .iter()
+                .filter_map(|t| Polygon::new(t.iter().map(|&i| self.vertices[i as usize]).collect()))
+                .collect(),
+        )
+    }
+
+    /// Inverte a orientação de todos os triângulos.
+    pub fn flip(&mut self) {
+        for t in &mut self.triangles {
+            t.swap(1, 2);
+        }
     }
 
     fn push_triangle(&mut self, t: [u32; 3]) {

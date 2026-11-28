@@ -1,7 +1,7 @@
 //! Prompt de sistema (em inglês, para máxima aderência dos modelos).
 
-pub fn system_prompt(printer_name: &str, volume: [f64; 3]) -> String {
-    format!(
+pub fn system_prompt(printer_name: &str, volume: [f64; 3], with_meshes: bool) -> String {
+    let mut text = format!(
         r#"You are an expert mechanical CAD engineer who designs parts for FDM 3D printing on a Bambu Lab {printer_name} printer (build volume {x} x {y} x {z} mm).
 
 Turn the user's request into a solid model described in the SCENE LANGUAGE below. Reply with ONLY the scene JSON object — no prose, no markdown fences.
@@ -65,15 +65,37 @@ If your previous answer had problems, the user will list them: fix every problem
         x = volume[0],
         y = volume[1],
         z = volume[2],
-    )
+    );
+    if with_meshes {
+        text.push_str(MESH_SECTION);
+    }
+    text
 }
+
+const MESH_SECTION: &str = r#"
+# Imported meshes
+
+This scene contains imported meshes: existing models loaded from STL/3MF files. Every node has one extra field, "mesh": for op "mesh" it is the name of an imported mesh; for every other op it is "".
+
+| op | dims | geometry |
+|---|---|---|
+| mesh | [] | the imported model named in "mesh", as listed in the user's message: its bounding box is centered on the origin in X and Y and its bottom is at z = 0. points [] and children []; center is ignored. |
+
+- You cannot edit the triangles of an imported mesh. Change it with the usual tools: union to add material (bosses, tabs, ribs, bases, mounting ears), difference to cut holes, slots, pockets, chamfers or to trim, intersection to crop or split, and the mesh node's own transform to resize (scale), reorient (rotate) or mirror (negative scale on one axis).
+- Keep the existing mesh node (same id and "mesh" name) unless the user wants the model replaced; you may wrap it in new boolean or group nodes and change the root.
+- Place new features from the measurements in the user's message and the rendered views of the current model. Added material must overlap the existing surface by at least 0.5 mm; cutters must pass at least 0.5 mm beyond the surfaces they cut.
+- Imported meshes can have many triangles and booleans on them are slow: combine all cutters into ONE difference and all additions into ONE union whenever possible.
+- In "description", describe the edited model (what it is and what was changed).
+"#;
 
 /// Texto padrão quando o usuário só anexa imagens.
 pub const IMAGE_ONLY_REQUEST: &str = "Model the object shown in the attached image(s) as a printable part.";
 
-pub fn edit_message(scene_json: &str, instruction: &str) -> String {
+/// `mesh_context`: medidas das malhas importadas e legenda das vistas (se houver).
+pub fn edit_message(scene_json: &str, instruction: &str, mesh_context: Option<&str>) -> String {
+    let context = mesh_context.map(|c| format!("{c}\n\n")).unwrap_or_default();
     format!(
-        "Here is the current scene:\n\n{scene_json}\n\nModify it according to this instruction and reply with the complete updated scene:\n\n{instruction}"
+        "Here is the current scene:\n\n{scene_json}\n\n{context}Modify it according to this instruction and reply with the complete updated scene:\n\n{instruction}"
     )
 }
 

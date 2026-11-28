@@ -81,7 +81,7 @@ const SPANNING: u8 = 3;
 
 impl Plane {
     /// Divide `poly` por este plano, distribuindo os pedaços nas listas.
-    fn split_polygon(
+    pub(crate) fn split_polygon(
         &self,
         poly: Polygon,
         coplanar_front: &mut Vec<Polygon>,
@@ -311,6 +311,9 @@ impl Solid {
             polys.extend(other.polygons);
             return Solid { polygons: polys };
         }
+        if super::csg_large::should_use(&self, &other) {
+            return super::csg_large::boolean(self, other, super::csg_large::BoolOp::Union);
+        }
         let mut a = Node::new(self.polygons);
         let mut b = Node::new(other.polygons);
         a.clip_to(&b);
@@ -325,6 +328,9 @@ impl Solid {
     pub fn difference(self, other: Solid) -> Solid {
         if self.is_empty() || other.is_empty() || !self.bounds().overlaps(&other.bounds(), EPSILON) {
             return self;
+        }
+        if super::csg_large::should_use(&self, &other) {
+            return super::csg_large::boolean(self, other, super::csg_large::BoolOp::Difference);
         }
         let mut a = Node::new(self.polygons);
         let mut b = Node::new(other.polygons);
@@ -342,6 +348,9 @@ impl Solid {
     pub fn intersection(self, other: Solid) -> Solid {
         if self.is_empty() || other.is_empty() || !self.bounds().overlaps(&other.bounds(), EPSILON) {
             return Solid::default();
+        }
+        if super::csg_large::should_use(&self, &other) {
+            return super::csg_large::boolean(self, other, super::csg_large::BoolOp::Intersection);
         }
         let mut a = Node::new(self.polygons);
         let mut b = Node::new(other.polygons);

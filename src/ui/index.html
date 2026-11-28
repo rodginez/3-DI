@@ -208,6 +208,8 @@
         <div class="thumbs" id="thumbs"></div>
         <label class="btn" for="imageInput" id="attachBtn" title="Foto, esboço ou desenho técnico (até 4)">Anexar imagem</label>
         <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+        <label class="btn" for="modelInput" id="modelBtn" title="Abrir um modelo existente para ver e editar com prompts">Abrir STL / 3MF</label>
+        <input type="file" id="modelInput" accept=".stl,.3mf,.json" hidden>
       </div>
       <div class="imode-box" id="imageModeBox" hidden>
         <label>Como usar a imagem</label>
@@ -297,8 +299,9 @@
       <p class="hint">A chave fica só neste computador e nunca é enviada à página (variável <span id="keyEnv">ANTHROPIC_API_KEY</span> tem prioridade).</p>
     </details>
 
-    <div class="section-title">Abrir cena existente</div>
-    <input type="file" id="sceneFile" accept=".json,application/json">
+    <div class="section-title">Abrir modelo existente</div>
+    <input type="file" id="sceneFile" accept=".stl,.3mf,.json">
+    <p class="hint">STL ou 3MF (inclusive projetos do Bambu Studio) para ver e editar com prompts, ou uma cena <code>.scene.json</code> gerada antes. Também dá para arrastar o arquivo para cá.</p>
 
     <div class="section-title">Atividade</div>
     <div id="log" aria-live="polite">Pronto.</div>
@@ -547,7 +550,7 @@ function setMode(m) {
   $('tabEdit').setAttribute('aria-selected', String(m === 'edit'));
   $('submit').textContent = m === 'edit' ? 'Aplicar alteração' : 'Gerar modelo';
   $('prompt').placeholder = m === 'edit'
-    ? 'Ex.: aumente a largura para 50 mm e arredonde as bordas'
+    ? (current && current.imported ? 'Ex.: faça um furo passante de 5 mm no centro, adicione uma aba com furo para parafuso, corte 2 mm da base…' : 'Ex.: aumente a largura para 50 mm e arredonde as bordas')
     : 'Ex.: suporte de parede para fone de ouvido, com 2 furos para parafuso M4';
   $('promptHint').textContent = m === 'edit'
     ? `Altera “${current ? current.name : ''}”. O resultado entra como um novo modelo no histórico.`
@@ -646,6 +649,7 @@ function setBusy(on, text = 'Gerando…') {
   $('busyText').textContent = text;
   $('submit').disabled = on;
   $('sceneFile').disabled = on;
+  $('modelInput').disabled = on;
 }
 
 async function runJob(payload, label) {
@@ -784,6 +788,8 @@ aside.addEventListener('dragover', (ev) => {
 aside.addEventListener('dragleave', (ev) => { if (!aside.contains(ev.relatedTarget)) aside.classList.remove('dragging'); });
 aside.addEventListener('drop', (ev) => {
   aside.classList.remove('dragging');
+  const model = [...ev.dataTransfer.files].find((f) => /\.(stl|3mf|json)$/i.test(f.name));
+  if (model) { ev.preventDefault(); openModelFile(model); return; }
   const files = [...ev.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
   if (files.length) { ev.preventDefault(); addImages(files); }
 });
@@ -834,18 +840,49 @@ $('prompt').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) $('form').requestSubmit();
 });
 
+/** Abre um STL/3MF (envia, lê e mostra; depois dá para editar com prompts) ou uma cena .json. */
+async function openModelFile(f) {
+  if (busy) return;
+  pendingRefs = [];
+  try {
+    if (/\.json$/i.test(f.name)) {
+      const scene = JSON.parse(await f.text());
+      await runJob({ mode: 'render', scene, printer: $('printer').value, segments: Number($('segments').value) || undefined }, 'Renderizando…');
+      return;
+    }
+    if (!/\.(stl|3mf)$/i.test(f.name)) { log(`${f.name}: use um arquivo .stl, .3mf ou .scene.json`, 'err'); return; }
+    setBusy(true, `Enviando ${f.name}…`);
+    let up;
+    try {
+      const r = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Prompt3d': '1', 'X-File-Name': encodeURIComponent(f.name) },
+        body: f,
+      });
+      up = await r.json();
+      if (!r.ok) throw new Error(up.error || `erro ${r.status}`);
+    } finally {
+      setBusy(false);
+    }
+    const before = history.length;
+    await runJob({ mode: 'import', source: up.source, source_name: up.name, printer: $('printer').value }, 'Lendo o modelo…');
+    if (history.length > before && current.imported && current.scene) {
+      setMode('edit');
+      log('Modelo aberto. Descreva na aba “Editar modelo” o que mudar.', 'ok');
+    }
+  } catch (e) {
+    log('Erro ao abrir o arquivo: ' + e.message, 'err');
+  }
+}
 $('sceneFile').addEventListener('change', async () => {
   const f = $('sceneFile').files[0];
-  if (!f) return;
-  try {
-    const scene = JSON.parse(await f.text());
-    pendingRefs = [];
-    await runJob({ mode: 'render', scene, printer: $('printer').value, segments: Number($('segments').value) || undefined }, 'Renderizando…');
-  } catch (e) {
-    log('Erro ao ler o arquivo: ' + e.message, 'err');
-  } finally {
-    $('sceneFile').value = '';
-  }
+  $('sceneFile').value = '';
+  if (f) await openModelFile(f);
+});
+$('modelInput').addEventListener('change', async () => {
+  const f = $('modelInput').files[0];
+  $('modelInput').value = '';
+  if (f) await openModelFile(f);
 });
 
 function fmt(n, d = 1) { return n.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }); }

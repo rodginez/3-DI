@@ -5,11 +5,13 @@ Como usar
   2. Na primeira vez, informe sua chave da API da Anthropic (platform.claude.com > API Keys).
   3. Descreva o objeto e/ou anexe uma imagem e clique em "Gerar modelo".
   4. Gire o preview com o mouse; baixe o 3MF e abra no Bambu Studio.
+  5. Para editar um modelo pronto, clique em "Abrir STL / 3MF" e descreva a mudanca
+     na aba "Editar modelo" (ex.: "faca um furo de 5 mm no centro").
 
 Mantenha a janela preta (console) aberta enquanto usa o app; feche-a para encerrar.
 
 Arquivos
-  Modelos gerados: Documentos\prompt3d
+  Modelos gerados: Documentos\prompt3d (arquivos abertos ficam em Documentos\prompt3d\importados)
   Configuracao e chave: %APPDATA%\prompt3d
 
 Linha de comando (opcional)

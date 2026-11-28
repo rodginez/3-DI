@@ -7,7 +7,7 @@ use crate::geometry::triangulate::{has_self_intersection, signed_area};
 use crate::geometry::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +22,8 @@ pub enum Op {
     Difference,
     Intersection,
     Group,
+    /// Malha importada de um arquivo STL/3MF (ver `Scene::sources`).
+    Mesh,
 }
 
 impl Op {
@@ -49,6 +51,7 @@ impl Op {
             Op::Difference => "difference",
             Op::Intersection => "intersection",
             Op::Group => "group",
+            Op::Mesh => "mesh",
         }
     }
     fn is_boolean(self) -> bool {
@@ -78,6 +81,9 @@ pub struct Node {
     pub rotate: [f64; 3],
     #[serde(default = "one")]
     pub scale: [f64; 3],
+    /// Para op = "mesh": nome da malha importada (chave de `Scene::sources`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mesh: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,13 +93,51 @@ pub struct Scene {
     pub description: String,
     pub root: String,
     pub nodes: Vec<Node>,
+    /// Malhas importadas: nome → arquivo STL/3MF de origem. Não faz parte do que a IA
+    /// gera; é preservado pelo programa entre edições.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, String>,
+}
+
+/// Malhas importadas já carregadas (nome → sólido normalizado).
+pub type MeshLib = HashMap<String, Solid>;
+
+impl Scene {
+    /// Cópia sem os caminhos de arquivos locais, para enviar à IA.
+    pub fn for_ai(&self) -> Scene {
+        Scene { sources: BTreeMap::new(), ..self.clone() }
+    }
+
+    /// Cena inicial de um modelo importado: um único nó "mesh".
+    pub fn from_import(name: &str, description: &str, source: &str) -> Scene {
+        Scene {
+            name: name.to_string(),
+            description: description.to_string(),
+            root: "original".into(),
+            nodes: vec![Node {
+                id: "original".into(),
+                op: Op::Mesh,
+                dims: vec![],
+                points: vec![],
+                children: vec![],
+                center: false,
+                translate: [0.0; 3],
+                rotate: [0.0; 3],
+                scale: [1.0; 3],
+                mesh: "original".into(),
+            }],
+            sources: BTreeMap::from([("original".to_string(), source.to_string())]),
+        }
+    }
 }
 
 /// JSON Schema da cena. Plano (sem recursão) e sem restrições numéricas,
-/// para ser compatível com a saída estruturada dos provedores.
-pub fn json_schema() -> Value {
+/// para ser compatível com a saída estruturada dos provedores. Com `with_mesh`,
+/// inclui a operação "mesh" e o campo "mesh" (malhas importadas).
+pub fn json_schema(with_mesh: bool) -> Value {
     let vec3 = json!({"type": "array", "items": {"type": "number"}});
-    json!({
+    let ops: Vec<&str> = Op::ALL.iter().map(|o| o.name()).chain(with_mesh.then_some("mesh")).collect();
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["name", "description", "root", "nodes"],
@@ -109,7 +153,7 @@ pub fn json_schema() -> Value {
                     "required": ["id", "op", "dims", "points", "children", "center", "translate", "rotate", "scale"],
                     "properties": {
                         "id": {"type": "string"},
-                        "op": {"type": "string", "enum": Op::ALL.iter().map(|o| o.name()).collect::<Vec<_>>()},
+                        "op": {"type": "string", "enum": ops},
                         "dims": {"type": "array", "items": {"type": "number"}},
                         "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
                         "children": {"type": "array", "items": {"type": "string"}},
@@ -121,7 +165,13 @@ pub fn json_schema() -> Value {
                 }
             }
         }
-    })
+    });
+    if with_mesh {
+        let item = &mut schema["properties"]["nodes"]["items"];
+        item["properties"]["mesh"] = json!({"type": "string", "description": "for op mesh: name of the imported mesh; empty string for every other op"});
+        item["required"].as_array_mut().expect("lista").push(json!("mesh"));
+    }
+    schema
 }
 
 /// Resultado da validação estrutural.
@@ -148,6 +198,14 @@ impl Scene {
         }
         for n in &self.nodes {
             validate_node(n, &by_id, &mut v.errors);
+            if n.op == Op::Mesh && !self.sources.contains_key(&n.mesh) {
+                let available: Vec<&str> = self.sources.keys().map(String::as_str).collect();
+                v.errors.push(if available.is_empty() {
+                    format!("node '{}' (mesh): there are no imported meshes in this scene", n.id)
+                } else {
+                    format!("node '{}' (mesh): unknown mesh '{}'; available: {}", n.id, n.mesh, available.join(", "))
+                });
+            }
         }
         if !v.errors.is_empty() {
             return v;
@@ -183,10 +241,15 @@ impl Scene {
     }
 
     /// Avalia a cena a partir de `root`. Deve ser chamada após `validate` sem erros.
-    pub fn evaluate(&self, segments: usize) -> Result<Solid, String> {
+    pub fn evaluate(&self, segments: usize, meshes: &MeshLib) -> Result<Solid, String> {
         let by_id: HashMap<&str, &Node> = self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut visiting = HashSet::new();
-        eval_node(&self.root, &by_id, segments, &mut visiting)
+        let ctx = EvalCtx { by_id: &by_id, segments, meshes };
+        eval_node(&self.root, &ctx, &mut visiting)
+    }
+
+    pub fn uses_meshes(&self) -> bool {
+        !self.sources.is_empty()
     }
 }
 
@@ -241,6 +304,11 @@ fn validate_node(n: &Node, by_id: &HashMap<&str, &Node>, errors: &mut Vec<String
             validate_profile(&n.points, true, &mut err);
         }
         Op::Union | Op::Difference | Op::Intersection | Op::Group => {}
+        Op::Mesh => {
+            if !d.is_empty() {
+                err(format!("dims must be [] for mesh, got {d:?}"));
+            }
+        }
     }
     if n.op.is_boolean() {
         if n.children.is_empty() {
@@ -283,20 +351,22 @@ fn validate_profile(points: &[[f64; 2]], revolve: bool, err: &mut impl FnMut(Str
     }
 }
 
-fn eval_node<'a>(
-    id: &'a str,
-    by_id: &HashMap<&'a str, &'a Node>,
+struct EvalCtx<'a> {
+    by_id: &'a HashMap<&'a str, &'a Node>,
     segments: usize,
-    visiting: &mut HashSet<&'a str>,
-) -> Result<Solid, String> {
-    let n = by_id.get(id).ok_or_else(|| format!("unknown node '{id}'"))?;
+    meshes: &'a MeshLib,
+}
+
+fn eval_node<'a>(id: &'a str, ctx: &EvalCtx<'a>, visiting: &mut HashSet<&'a str>) -> Result<Solid, String> {
+    let segments = ctx.segments;
+    let n = ctx.by_id.get(id).ok_or_else(|| format!("unknown node '{id}'"))?;
     if !visiting.insert(id) {
         return Err(format!("cycle detected through node '{id}'"));
     }
     let d = &n.dims;
     let err = |m: String| format!("node '{id}': {m}");
     let mut children = || -> Result<Vec<Solid>, String> {
-        n.children.iter().map(|c| eval_node(c.as_str(), by_id, segments, visiting)).collect()
+        n.children.iter().map(|c| eval_node(c.as_str(), ctx, visiting)).collect()
     };
     let solid = match n.op {
         Op::Box => primitives::cuboid(Vec3::new(d[0], d[1], d[2]), n.center),
@@ -311,6 +381,7 @@ fn eval_node<'a>(
             let angle = d.first().copied().unwrap_or(360.0);
             primitives::revolve(&n.points, angle, segments).map_err(err)?
         }
+        Op::Mesh => ctx.meshes.get(&n.mesh).cloned().ok_or_else(|| err(format!("imported mesh '{}' is not loaded", n.mesh)))?,
         Op::Union | Op::Group => union_all(children()?),
         Op::Difference => {
             let mut it = children()?.into_iter();
@@ -368,6 +439,7 @@ mod tests {
             translate: [0.0; 3],
             rotate: [0.0; 3],
             scale: [1.0; 3],
+            mesh: String::new(),
         }
     }
 
@@ -382,6 +454,7 @@ mod tests {
                 node("b", Op::Box, vec![1.0, 0.0, 1.0], &[]),
                 node("b", Op::Sphere, vec![1.0], &[]),
             ],
+            sources: Default::default(),
         };
         let v = s.validate();
         let all = v.errors.join("\n");
@@ -397,6 +470,7 @@ mod tests {
             description: String::new(),
             root: "a".into(),
             nodes: vec![node("a", Op::Union, vec![], &["b"]), node("b", Op::Union, vec![], &["a"])],
+            sources: Default::default(),
         };
         assert!(s.validate().errors.iter().any(|e| e.contains("cycle")));
     }
@@ -409,13 +483,16 @@ mod tests {
             {"id":"d","op":"difference","children":["c","h"]}]}"#;
         let s: Scene = serde_json::from_str(json).unwrap();
         assert!(s.validate().errors.is_empty());
-        let solid = s.evaluate(32).unwrap();
+        let solid = s.evaluate(32, &MeshLib::new()).unwrap();
         assert!(!solid.is_empty());
     }
 
     #[test]
     fn schema_has_no_recursion() {
-        let s = json_schema().to_string();
+        let s = json_schema(false).to_string();
         assert!(!s.contains("$ref"));
+        assert!(!s.contains("\"mesh\""));
+        let m = json_schema(true);
+        assert!(m["properties"]["nodes"]["items"]["required"].as_array().unwrap().contains(&json!("mesh")));
     }
 }

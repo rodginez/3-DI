@@ -21,6 +21,9 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const MAX_BODY: usize = 32 * 1024 * 1024;
+const MAX_UPLOAD: usize = 256 * 1024 * 1024;
+/// Subpasta (do diretório de saída) onde ficam os STL/3MF enviados.
+const IMPORT_DIR: &str = "importados";
 
 #[derive(Default)]
 struct Job {
@@ -53,6 +56,9 @@ struct JobRequest {
     relief: Option<crate::imaging::ReliefOptions>,
     /// Nome do arquivo de imagem (para nomear o modelo).
     image_name: Option<String>,
+    /// Para mode = "import": arquivo já enviado por /api/upload e seu nome original.
+    source: Option<String>,
+    source_name: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     base_url: Option<String>,
@@ -197,6 +203,23 @@ fn handle(st: &Arc<State>, mut req: Request) {
             let id = start_job(st, job_req);
             json_response(req, 200, &json!({ "id": id }));
         }
+        (Method::Post, "/api/upload") => {
+            if get_header(&req, "X-Prompt3d") != Some("1") {
+                return error_response(req, 403, "requisição não permitida");
+            }
+            let name = percent_decode(get_header(&req, "X-File-Name").unwrap_or_default());
+            let Some(format) = crate::import::ModelFormat::from_name(&name) else {
+                return error_response(req, 400, "envie um arquivo .stl ou .3mf");
+            };
+            let mut body = Vec::new();
+            if req.as_reader().take(MAX_UPLOAD as u64 + 1).read_to_end(&mut body).is_err() || body.len() > MAX_UPLOAD {
+                return error_response(req, 400, &format!("arquivo inválido ou maior que {} MB", MAX_UPLOAD / (1024 * 1024)));
+            }
+            match store_upload(st, &name, format, &body) {
+                Ok(stored) => json_response(req, 200, &json!({ "source": stored, "name": name })),
+                Err(e) => error_response(req, 500, &format!("{e:#}")),
+            }
+        }
         (Method::Post, "/api/key") => {
             if get_header(&req, "X-Prompt3d") != Some("1") {
                 return error_response(req, 403, "requisição não permitida");
@@ -282,6 +305,21 @@ fn serve_file(st: &State, req: Request, name: &str) {
         }
         Err(_) => error_response(req, 404, "arquivo não encontrado"),
     }
+}
+
+/// Grava o arquivo enviado em `<saída>/importados/<nome>-<hash>.<ext>` (reaproveita se já existir).
+fn store_upload(st: &State, name: &str, format: crate::import::ModelFormat, bytes: &[u8]) -> Result<String> {
+    // FNV-1a 64: identifica o conteúdo, evitando cópias repetidas do mesmo arquivo.
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    let stored = format!("{}-{:08x}.{}", output::sanitize(stem), hash as u32, format.extension());
+    let dir = st.out_dir.join(IMPORT_DIR);
+    std::fs::create_dir_all(&dir).with_context(|| format!("criando {}", dir.display()))?;
+    let path = dir.join(&stored);
+    if !path.exists() {
+        std::fs::write(&path, bytes).with_context(|| format!("gravando {}", path.display()))?;
+    }
+    Ok(stored)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -384,7 +422,9 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         ..Default::default()
     };
     let cfg = config::load(&ov)?;
-    let opts = BuildOptions { segments: cfg.output.segments, printer: cfg.output.printer, center: cfg.output.center };
+    let mut opts = BuildOptions::new(cfg.output.segments, cfg.output.printer, cfg.output.center);
+    let import_dir = st.out_dir.join(IMPORT_DIR);
+    let sources_base = pipeline::SourceBase::Restricted(&import_dir);
     let log = |l: &str| push_log(st, id, l);
     let progress = |chars: usize, secs: f64| {
         if let Some(j) = st.jobs.lock().unwrap().get_mut(&id) {
@@ -402,19 +442,38 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         .map(|(i, img)| llm::ImageInput::from_base64(&img.data, &format!("imagem {}", i + 1)))
         .collect::<Result<_>>()?;
 
-    let ai = |first_message: String| -> Result<(Scene, Built)> {
+    let ai = |first_message: String, images: Vec<llm::ImageInput>, current: Option<&Scene>, opts: &BuildOptions| -> Result<(Scene, Built)> {
         let provider = llm::build_provider(&cfg.ai)?;
+        let sources = current.map(|s| s.sources.clone()).unwrap_or_default();
         let run = AiRun {
             provider: provider.as_ref(),
-            system: prompt::system_prompt(&cfg.output.printer_name, cfg.output.printer),
+            system: prompt::system_prompt(&cfg.output.printer_name, cfg.output.printer, !sources.is_empty()),
             first_message,
-            images: images.clone(),
+            images,
             attempts: cfg.ai.attempts,
             verbose: false,
             log: &log,
             progress: &progress,
+            sources,
         };
-        pipeline::generate(&run, &opts)
+        pipeline::generate(&run, opts)
+    };
+    // Edição por IA de uma cena (com ou sem malhas importadas).
+    let edit = |current: &Scene, instruction: &str, opts: &BuildOptions| -> Result<(Scene, Built)> {
+        let mut imgs = images.clone();
+        let context = if current.uses_meshes() {
+            if imgs.len() >= llm::MAX_IMAGES {
+                bail!("ao editar um modelo importado, anexe no máximo {} imagens", llm::MAX_IMAGES - 1);
+            }
+            log("→ renderizando vistas do modelo atual para a IA");
+            let (text, views) = pipeline::mesh_context(current, opts)?;
+            imgs.insert(0, views);
+            Some(text)
+        } else {
+            None
+        };
+        let json = serde_json::to_string_pretty(&current.for_ai())?;
+        ai(prompt::edit_message(&json, instruction, context.as_deref()), imgs, Some(current), opts)
     };
 
     // (cena opcional, malha, nome do modelo, descrição/pedido)
@@ -425,19 +484,48 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
                 None if !images.is_empty() => (prompt::IMAGE_ONLY_REQUEST.to_string(), "modelo a partir de imagem".to_string()),
                 None => bail!("descreva o objeto ou anexe uma imagem"),
             };
-            let (s, b) = ai(first)?;
+            let (s, b) = ai(first, images.clone(), None, &opts)?;
             (Some(s.clone()), b, s.name, desc)
         }
         "edit" => {
             let Some(instruction) = nonempty(&req.instruction) else { bail!("descreva a alteração") };
             let current: Scene = serde_json::from_value(req.scene.context("nenhuma cena carregada para editar")?)
                 .context("cena atual inválida")?;
-            let json = serde_json::to_string_pretty(&current)?;
-            let (s, b) = ai(prompt::edit_message(&json, &instruction))?;
+            pipeline::load_sources(&current, sources_base, &mut opts)?;
+            let (s, b) = edit(&current, &instruction, &opts)?;
             (Some(s.clone()), b, s.name, instruction)
+        }
+        "import" => {
+            let source = nonempty(&req.source).context("nenhum arquivo enviado")?;
+            let display = nonempty(&req.source_name).unwrap_or_else(|| source.clone());
+            log(&format!("→ lendo \"{display}\""));
+            if source.contains(['/', '\\']) || source.starts_with('.') {
+                bail!("nome de arquivo inválido");
+            }
+            let path = import_dir.join(&source);
+            if !path.is_file() {
+                bail!("arquivo enviado não encontrado; envie-o novamente");
+            }
+            let ib = pipeline::build_import(&path, &display, &source, &mut opts)?;
+            let r = &ib.built.report;
+            log(&format!("  {:.1} × {:.1} × {:.1} mm, {} triângulos", r.size.x, r.size.y, r.size.z, r.triangles));
+            match nonempty(&req.instruction) {
+                Some(instruction) => {
+                    for w in &ib.built.warnings {
+                        log(&format!("  ⚠ {w}"));
+                    }
+                    let (s, b) = edit(&ib.scene, &instruction, &opts)?;
+                    (Some(s.clone()), b, s.name, instruction)
+                }
+                None => {
+                    let d = ib.scene.description.clone();
+                    (Some(ib.scene.clone()), ib.built, ib.scene.name, d)
+                }
+            }
         }
         "render" => {
             let s: Scene = serde_json::from_value(req.scene.context("envie uma cena")?).context("cena inválida")?;
+            pipeline::load_sources(&s, sources_base, &mut opts)?;
             log(&format!("→ renderizando cena '{}'", s.name));
             let b = pipeline::build(&s, &opts).map_err(|errs| anyhow!("cena inválida:\n  - {}", errs.join("\n  - ")))?;
             let d = if s.description.is_empty() { s.name.clone() } else { s.description.clone() };
@@ -487,6 +575,7 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         "description": scene.as_ref().map(|s| s.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| description.clone()),
         "prompt": description,
         "scene": scene,
+        "imported": scene.as_ref().is_some_and(|s| s.uses_meshes()),
         "printer": {"name": cfg.output.printer_name, "size": cfg.output.printer},
         "report": {
             "size": [r.size.x, r.size.y, r.size.z],

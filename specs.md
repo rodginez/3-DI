@@ -16,6 +16,7 @@ pronto para impressão, num arquivo que o **Bambu Studio** (Bambu Lab) abre dire
 | O6 | Oferecer uma interface gráfica com **preview 3D interativo** (girar, aproximar, mover) do objeto gerado. |
 | O7 | Aceitar **imagens de referência** (foto, esboço, desenho técnico) como entrada, com ou sem texto. |
 | O9 | Derivar modelos **diretamente dos pixels** de uma imagem, sem IA: silhueta extrudada e relevo/litofania. |
+| O10 | **Abrir STL e 3MF** existentes (inclusive projetos do Bambu Studio), mostrar suas medidas e **editá-los por prompts**. |
 | O8 | Distribuir como **aplicativo instalável no Windows** (instalador `.exe`), além de macOS/Linux via linha de comando. |
 
 ### Fora de escopo (v1)
@@ -53,8 +54,9 @@ Binário: `prompt3d`.
 ```
 prompt3d                                   # sem argumentos: abre a interface gráfica (= prompt3d ui)
 prompt3d generate ["<prompt>"] [--image <arquivo>]... [opções]   # gera a partir de texto e/ou imagens
-prompt3d edit <cena.json> "<instrução>" [--image <arquivo>]...  # altera uma cena existente via IA
-prompt3d render <cena.json> [opções]       # converte uma cena em 3MF/STL, sem IA
+prompt3d edit <cena.json|modelo.stl|modelo.3mf> "<instrução>" [--image <arquivo>]...  # altera via IA
+prompt3d render <cena.json|modelo.stl|modelo.3mf> [opções]   # converte em 3MF/STL, sem IA
+prompt3d info <cena.json|modelo.stl|modelo.3mf> [--views vistas.png] [--printer p]   # medidas e checagens
 prompt3d from-image <imagem> [-m silhueta|litofania|relevo] [--size mm] [--thickness mm] [--threshold 0-255]
                     [--invert] [--min mm] [--max mm] [--border mm] [--resolution mm]   # modelo direto da imagem, sem IA
 prompt3d ui [--port 7878] [--out-dir <dir>] [--no-open]   # interface gráfica com preview 3D (padrão: Documentos/prompt3d)
@@ -273,6 +275,8 @@ Todas as medidas em **milímetros** e ângulos em **graus**. Eixo Z para cima; a
 | `intersection` | `[]` | Interseção dos filhos. |
 | `group` | `[]` | Agrupa filhos para aplicar uma transformação comum (equivale a `union`). |
 
+| `mesh` | `[]` | Malha importada (STL/3MF) indicada no campo `mesh`. Só existe em cenas com `sources` (seção 6.5). |
+
 ### 6.3 Regras de validação (antes de gerar malha)
 
 1. `id`s únicos; `root` existe; todos os `children` existem; sem ciclos.
@@ -288,6 +292,30 @@ Todas as medidas em **milímetros** e ângulos em **graus**. Eixo Z para cima; a
 3. Avisos (não bloqueiam): paredes/peças muito finas (dimensão do bounding box < 0,8 mm),
    modelo muito pequeno (< 2 mm), malha com arestas não-manifold residuais.
 
+### 6.5 Malhas importadas (STL/3MF) — `src/import.rs`
+
+Uma cena pode ter o campo de nível superior `sources` (nome → arquivo de origem), que **não** faz parte do que a IA gera:
+o programa o preserva entre edições e o remove da cena enviada à IA (não expõe caminhos locais). Nós `op = "mesh"` usam o
+campo extra `mesh` com o nome da malha. A malha é **normalizada** ao ser carregada: caixa delimitadora centrada em X/Y na
+origem e base em z = 0; as transformações do nó valem normalmente (escalar, girar, espelhar com escala negativa).
+
+- **Leitura**: STL binário e ASCII (detecção pelo tamanho/conteúdo); 3MF via ZIP + XML (`quick-xml`): modelo principal
+  indicado em `_rels/.rels`, objetos com malha ou `components` (inclusive em outros arquivos via `p:path`, como nos
+  projetos do Bambu Studio), transformações 3×4 dos componentes e itens do `<build>`, unidades (`micron` … `meter`),
+  itens `printable="0"` e objetos de suporte ignorados. Todos os itens são combinados num único modelo.
+  Limites: 3 milhões de triângulos; 1 GB descompactado por arquivo interno.
+- **Correções**: solda de vértices; triângulos degenerados descartados; orientação invertida (volume negativo) corrigida.
+- **Avisos**: malha aberta, modelo muito pequeno (provável unidade errada), muitos triângulos, cores/materiais/configurações
+  não importados, modelo maior que a mesa (na importação é aviso; nas edições volta a ser erro devolvido à IA).
+- **Edição por IA**: quando a cena tem malhas, o esquema JSON ganha a operação `mesh` e o campo `mesh`; o prompt de sistema
+  ganha uma seção sobre malhas importadas (não editar triângulos; usar união/diferença/interseção e transformações;
+  sobreposição ≥ 0,5 mm; agrupar cortadores numa só diferença). A mensagem de edição traz as medidas de cada malha e da
+  cena atual, e uma **imagem com quatro vistas** (isométrica, frente, lateral direita, topo) gerada por um rasterizador
+  por software (`src/render.rs`: z-buffer, sombreamento, silhuetas e quinas, grade em mm com rótulos e eixos coloridos).
+- **Onde ficam os arquivos**: na CLI, `sources` guarda o caminho absoluto do arquivo (ou relativo à pasta da cena); na
+  interface, o arquivo enviado é gravado em `<saída>/importados/<nome>-<hash>.<ext>` e `sources` guarda só esse nome
+  (o servidor recusa caminhos).
+
 ## 7. Prompt de sistema
 
 O prompt de sistema (fixo, em inglês para máxima aderência do modelo) contém:
@@ -300,7 +328,8 @@ O prompt de sistema (fixo, em inglês para máxima aderência do modelo) contém
   sobrepor levemente (0,01–0,1 mm) peças unidas e estender cortadores além da superfície para evitar faces coincidentes.
 - Instrução para responder **somente** com o JSON da cena.
 
-O prompt do usuário é enviado como mensagem `user`. Em `edit`, a mensagem inclui a cena atual e a instrução de alteração.
+O prompt do usuário é enviado como mensagem `user`. Em `edit`, a mensagem inclui a cena atual e a instrução de alteração
+e, se a cena tiver malhas importadas, as medidas e a imagem de vistas (seção 6.5).
 
 ## 8. Laço de geração e autocorreção
 
@@ -323,6 +352,11 @@ Erros de rede/API/recusa **não** entram no laço de correção (encerram com c�
 - **Representação**: polígonos convexos planares com `f64`.
 - **Booleanas**: CSG por árvore BSP (algoritmo clássico do csg.js, portado para Rust),
   implementado no próprio projeto, sem dependências externas de geometria.
+- **Booleanas em malhas grandes** (`csg_large.rs`, quando um operando tem > 1500 polígonos, ex.: STL importado): a BSP
+  degenera em superfícies com muitas faces (custo quadrático). Nesse caso cada polígono é fragmentado só pelos planos dos
+  triângulos do outro sólido que realmente o cruzam (grade espacial uniforme) e cada fragmento é classificado por
+  lançamento de raio (paridade, com repetição em casos rasantes) ou como coplanar (mesma orientação / oposta), seguindo as
+  regras do csg.js para faces coincidentes. Ex.: esfera de 65 mil triângulos + aba − 2 furos em ~2 s.
 - **Primitivas**: tesseladas com `segments` segmentos por volta (esfera: `segments/2` anéis).
 - **Extrusão**: tampas trianguladas por *ear clipping* (aceita côncavos); orientação do polígono normalizada para anti-horário.
 - **Pós-processamento**:
@@ -330,7 +364,8 @@ Erros de rede/API/recusa **não** entram no laço de correção (encerram com c�
   2. Solda de vértices (tolerância 1e-5 mm) e indexação.
   3. Remoção de triângulos degenerados (área ≈ 0 ou vértices repetidos).
   4. Posicionamento: menor Z → 0; centro XY no centro da mesa (`--no-center` desativa).
-  5. Cálculo de bounding box, volume (teorema da divergência) e contagem de arestas não-manifold.
+  5. Remoção de pares de triângulos opostos idênticos ("aletas" de espessura zero em tangências).
+  6. Cálculo de bounding box, volume (teorema da divergência) e contagem de arestas não-manifold.
 
 ## 10. Exportação
 
@@ -366,6 +401,8 @@ packaging/windows/   Dockerfile, build.sh, installer.nsi, ícone (make_icon.py),
   prompt.rs          prompt de sistema
   scene.rs           tipos da cena, JSON Schema, validação, avaliação → malha
   imaging.rs         silhueta (marching squares) e relevo/litofania a partir de imagens
+  import.rs          leitura de STL (binário/ASCII) e 3MF (componentes, transformações, unidades)
+  render.rs          rasterizador por software: imagem com 4 vistas do modelo para a IA
   llm/
     mod.rs           trait ModelProvider, tipos comuns, extração de JSON
     anthropic.rs     cliente Messages API (SSE)
@@ -373,6 +410,7 @@ packaging/windows/   Dockerfile, build.sh, installer.nsi, ícone (make_icon.py),
   geometry/
     mod.rs           Vec3, Mat4, Polygon, transformações
     csg.rs           BSP e operações booleanas
+    csg_large.rs     booleanas para malhas grandes (fragmentação + raio)
     primitives.rs    box, cylinder, sphere, torus, extrude, revolve
     triangulate.rs   ear clipping
     mesh.rs          malha indexada, solda, volume, checagens, posicionamento
@@ -382,7 +420,7 @@ packaging/windows/   Dockerfile, build.sh, installer.nsi, ícone (make_icon.py),
     stl.rs
 ```
 
-Dependências: `clap`, `serde`, `serde_json`, `toml`, `reqwest` (blocking, rustls), `zip`, `anyhow`, `dirs`, `tiny_http`, `base64`, `image`; build: `embed-resource`.
+Dependências: `clap`, `serde`, `serde_json`, `toml`, `reqwest` (blocking, rustls), `zip`, `anyhow`, `dirs`, `tiny_http`, `base64`, `image`, `quick-xml`; build: `embed-resource`.
 
 ## 12. Interface gráfica (`prompt3d ui`)
 
@@ -397,7 +435,8 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
   com imagem anexada, escolha de **como usar a imagem** (IA interpreta / Silhueta / Relevo-litofania) e seus parâmetros;
   formulário da chave da API quando não há chave configurada;
   configurações recolhíveis (provedor, modelo, endpoint, esforço, tentativas, impressora, resolução —
-  lembradas no navegador); abrir cena `.scene.json` existente; log de atividade em tempo real
+  lembradas no navegador); **abrir STL / 3MF** (botão, seção "Abrir modelo existente" ou arrastar o arquivo), que
+  mostra o modelo e ativa a aba *Editar modelo*; abrir cena `.scene.json` existente; log de atividade em tempo real
   (tentativas, erros de validação, tokens); histórico dos modelos da sessão.
 - **Visualizador 3D**: mesa da impressora em escala (grade de 10/50 mm e contorno do volume de impressão),
   modelo com sombreamento por ângulo de vinco (30°) e arestas destacadas. Controles: arrastar = girar,
@@ -414,6 +453,7 @@ renderização 3D de qualidade (three.js/WebGL), sem dependências gráficas pes
 | GET | `/` | Página da interface. |
 | GET | `/api/config` | Padrões efetivos, impressoras disponíveis, se há chave (nunca a chave). |
 | POST | `/api/jobs` | Inicia um job `generate` / `edit` / `render` / `image` (com `images: [{data}]`; em `image`: `image_mode` = `silhouette`\|`relief` e os parâmetros em `silhouette` / `relief`); retorna `{id}`. |
+| POST | `/api/upload` | Corpo binário (STL/3MF, até 256 MB), nome no cabeçalho `X-File-Name` (URL-encoded); grava em `<saída>/importados` e retorna `{source, name}`. Um job `import` (`source`, `source_name`, `instruction` opcional) lê o arquivo e cria a cena inicial; com instrução, já aplica a edição por IA. |
 | POST | `/api/key` | Salva (ou remove, se vazia) a chave da API do provedor; retorna o estado mascarado. |
 | GET | `/api/jobs/{id}` | Status, log, progresso do streaming e resultado (malha indexada, relatório, URLs dos arquivos). |
 | GET | `/files/{nome}` | Download de arquivos do diretório de saída. |
@@ -424,7 +464,8 @@ Se a porta já estiver em uso por outra instância do prompt3d, o app apenas abr
 ### 12.3 Segurança
 
 - Escuta apenas em `127.0.0.1`; o cabeçalho `Host` precisa ser `127.0.0.1:<porta>` ou `localhost:<porta>` (proteção contra DNS rebinding).
-- `POST /api/jobs` exige o cabeçalho `X-Prompt3d: 1`, o que força preflight CORS: outros sites não conseguem disparar gerações (e custos).
+- `POST /api/jobs` e `POST /api/upload` exigem o cabeçalho `X-Prompt3d: 1`, o que força preflight CORS: outros sites não conseguem disparar gerações (e custos).
+- `sources` de cenas recebidas pela interface só podem ser nomes simples dentro de `<saída>/importados`.
 - `/files/` aceita só nomes simples (sem `/`, `\`, `..`), apenas `.3mf`, `.stl` e `.json` do diretório de saída.
 - A chave da API permanece no processo do servidor.
 
@@ -448,7 +489,10 @@ Se a porta já estiver em uso por outra instância do prompt3d, o app apenas abr
 ## 14. Testes
 
 - Unitários: primitivas (volume aproximado vs. fórmula), booleanas (cubo − cilindro), ear clipping,
-  validação da cena (ids duplicados, ciclos, dims inválidos), extração de JSON de texto, exportação 3MF (XML bem formado, contagens).
+  validação da cena (ids duplicados, ciclos, dims inválidos), extração de JSON de texto, exportação 3MF (XML bem formado, contagens),
+  importação (ida e volta STL/3MF, STL ASCII com normais invertidas, 3MF com componentes em outro arquivo, espelhamento e
+  centímetros), booleanas em malhas grandes (esfera de ~40 mil triângulos − cilindro: volume e malha fechada; união e
+  interseção), renderização das vistas.
 - Integração sem rede: `render` de cenas de exemplo em `examples/`.
 - Teste manual: abrir o `.3mf` no Bambu Studio e fatiar.
 
@@ -463,4 +507,6 @@ Se a porta já estiver em uso por outra instância do prompt3d, o app apenas abr
 6. `prompt3d ui` abre o navegador; gerar um modelo mostra o preview 3D, que pode ser girado com o mouse, e os arquivos podem ser baixados.
 7. Anexar um esboço com cotas gera uma peça com essas medidas; anexar só uma foto gera um modelo plausível.
 8. No modo Silhueta, um logo com furos gera uma peça fechada com os furos; no modo Litofania, uma foto gera uma placa fechada com espessura proporcional aos tons.
+10. Abrir um STL ou 3MF (inclusive projeto do Bambu Studio) mostra o modelo e suas medidas; pedir "faça um furo passante
+   de 8 mm no centro" gera um modelo fechado com o furo, salvo como 3MF/STL e com cena que permite continuar editando.
 9. No Windows, o instalador roda sem administrador, cria os atalhos, e o app abre com duplo clique e permite informar a chave pela interface.

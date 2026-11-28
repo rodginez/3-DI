@@ -1,6 +1,7 @@
 //! Tipos geométricos básicos: vetores, matrizes e transformações.
 
 pub mod csg;
+pub mod csg_large;
 pub mod mesh;
 pub mod primitives;
 pub mod triangulate;

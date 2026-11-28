@@ -292,7 +292,7 @@ fn simplify_loop(lp: &[P2], base_tol: f64) -> Option<Vec<P2>> {
 }
 
 fn node(id: String, op: Op, dims: Vec<f64>, points: Vec<[f64; 2]>, children: Vec<String>, translate: [f64; 3]) -> Node {
-    Node { id, op, dims, points, children, center: false, translate, rotate: [0.0; 3], scale: [1.0; 3] }
+    Node { id, op, dims, points, children, center: false, translate, rotate: [0.0; 3], scale: [1.0; 3], mesh: String::new() }
 }
 
 /// Gera uma cena com a silhueta da imagem extrudada. `name` vira o nome do modelo.
@@ -416,6 +416,7 @@ pub fn silhouette_scene(img: &DynamicImage, name: &str, opts: &SilhouetteOptions
         ),
         root,
         nodes,
+        sources: Default::default(),
     };
     Ok((scene, warnings))
 }
@@ -615,7 +616,7 @@ mod tests {
         let opts = SilhouetteOptions { size: 30.0, thickness: 3.0, ..Default::default() };
         let (scene, _) = silhouette_scene(&square_with_hole(), "teste", &opts).unwrap();
         assert!(scene.validate().errors.is_empty(), "{:?}", scene.validate().errors);
-        let mesh = Mesh::from_solid(&scene.evaluate(32).unwrap());
+        let mesh = Mesh::from_solid(&scene.evaluate(32, &Default::default()).unwrap());
         let rep = mesh.report();
         // 30×30 mm com furo de 10×10 → (900 − 100) × 3 = 2400 mm³
         assert!((rep.volume - 2400.0).abs() / 2400.0 < 0.03, "volume {}", rep.volume);

@@ -39,7 +39,7 @@ VIAddVersionKey /LANG=1046 "LegalCopyright" "${APP_NAME}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Instalar o ${APP_NAME}"
-!define MUI_WELCOMEPAGE_TEXT "O ${APP_NAME} gera modelos 3D prontos para impressão (3MF/STL, compatíveis com o Bambu Studio) a partir de uma descrição em texto ou de imagens, usando IA.$\r$\n$\r$\nVocê vai precisar de uma chave da API da Anthropic (platform.claude.com), informada na primeira vez que abrir o app.$\r$\n$\r$\nClique em Avançar para continuar."
+!define MUI_WELCOMEPAGE_TEXT "O ${APP_NAME} gera modelos 3D prontos para impressão (3MF/STL, compatíveis com o Bambu Studio) a partir de uma descrição em texto ou de imagens, usando IA, e edita por texto modelos STL/3MF existentes.$\r$\n$\r$\nVocê vai precisar de uma chave da API da Anthropic (platform.claude.com), informada na primeira vez que abrir o app.$\r$\n$\r$\nClique em Avançar para continuar."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir o ${APP_NAME} agora"
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\LEIA-ME.txt"
