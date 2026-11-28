@@ -72,6 +72,8 @@ struct JobRequest {
 struct ImagePayload {
     /// Conteúdo em base64 (aceita também data URL).
     data: String,
+    /// Vista anotada pelo usuário: descrição das marcas, com coordenadas no sistema da cena.
+    note: Option<String>,
 }
 
 fn nonempty(s: &Option<String>) -> Option<String> {
@@ -353,7 +355,6 @@ fn config_json(st: &State) -> Result<Value> {
         "has_key": a.api_key.is_some(),
         "key_env": a.api_key_env,
         "key_source": match a.key_source { config::KeySource::Env => "env", config::KeySource::Saved => "saved", config::KeySource::None => "none" },
-        "key_masked": a.api_key.as_deref().map(config::mask_key),
         "segments": cfg.output.segments,
         "printer": cfg.output.printer_name,
         "printers": cfg.output.printers.iter().map(|(n, s)| json!({"name": n, "size": s})).collect::<Vec<_>>(),
@@ -441,6 +442,21 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         .enumerate()
         .map(|(i, img)| llm::ImageInput::from_base64(&img.data, &format!("imagem {}", i + 1)))
         .collect::<Result<_>>()?;
+    // Anotações: (índice entre as imagens do pedido, descrição).
+    let mut notes: Vec<(usize, String)> = Vec::new();
+    for (i, img) in req.images.iter().enumerate() {
+        if let Some(n) = nonempty(&img.note) {
+            if n.chars().count() > prompt::MAX_ANNOTATION_CHARS {
+                bail!("a descrição das anotações da imagem {} é longa demais", i + 1);
+            }
+            notes.push((i, n));
+        }
+    }
+    // `shift`: imagens inseridas antes das do usuário (vistas renderizadas do modelo importado).
+    let annotations = |shift: usize| -> Option<String> {
+        let list: Vec<(usize, &str)> = notes.iter().map(|(i, n)| (i + 1 + shift, n.as_str())).collect();
+        prompt::annotation_context(&list)
+    };
 
     let ai = |first_message: String, images: Vec<llm::ImageInput>, current: Option<&Scene>, opts: &BuildOptions| -> Result<(Scene, Built)> {
         let provider = llm::build_provider(&cfg.ai)?;
@@ -461,7 +477,7 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
     // Edição por IA de uma cena (com ou sem malhas importadas).
     let edit = |current: &Scene, instruction: &str, opts: &BuildOptions| -> Result<(Scene, Built)> {
         let mut imgs = images.clone();
-        let context = if current.uses_meshes() {
+        let mut context = if current.uses_meshes() {
             if imgs.len() >= llm::MAX_IMAGES {
                 bail!("ao editar um modelo importado, anexe no máximo {} imagens", llm::MAX_IMAGES - 1);
             }
@@ -472,6 +488,13 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
         } else {
             None
         };
+        if let Some(a) = annotations(usize::from(current.uses_meshes())) {
+            log(&format!("→ {} vista(s) anotada(s) enviada(s) à IA", notes.len()));
+            context = Some(match context {
+                Some(c) => format!("{c}\n{a}"),
+                None => a,
+            });
+        }
         let json = serde_json::to_string_pretty(&current.for_ai())?;
         ai(prompt::edit_message(&json, instruction, context.as_deref()), imgs, Some(current), opts)
     };
@@ -483,6 +506,10 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
                 Some(p) => (p.clone(), p),
                 None if !images.is_empty() => (prompt::IMAGE_ONLY_REQUEST.to_string(), "modelo a partir de imagem".to_string()),
                 None => bail!("descreva o objeto ou anexe uma imagem"),
+            };
+            let first = match annotations(0) {
+                Some(a) => format!("{first}\n\n{a}"),
+                None => first,
             };
             let (s, b) = ai(first, images.clone(), None, &opts)?;
             (Some(s.clone()), b, s.name, desc)
@@ -585,6 +612,8 @@ fn run_job(st: &State, id: u64, req: JobRequest) -> Result<Value> {
             "open_edges": r.open_edges,
         },
         "warnings": built.warnings,
+        // Posição na mesa = posição na cena + offset (mm); a interface usa para converter as anotações.
+        "offset": [built.offset.x, built.offset.y, built.offset.z],
         "mesh": {"positions": positions, "indices": indices},
         "files": {"3mf": file_url(&p3mf), "stl": file_url(&pstl), "scene": scene.as_ref().map(|_| file_url(&pscene))},
         "path": p3mf.display().to_string(),
